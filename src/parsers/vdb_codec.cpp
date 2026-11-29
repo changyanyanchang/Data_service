@@ -1,0 +1,387 @@
+#include "paleo_data/vdb_codec.h"
+#include "parsers/vdb_binary_readers.h"
+#include "parsers/vdb_projection.h"
+
+#include <QFile>
+#include <QDate>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QTemporaryFile>
+#include <algorithm>
+#include <charconv>
+#include <limits>
+#include <set>
+#include <stdexcept>
+
+namespace paleo::data {
+namespace {
+using Format = VdbFileFormat;
+
+[[noreturn]] void reject(const std::string& message) { throw std::runtime_error(message); }
+
+void checkCancel(const CancelCheck& cancelled) {
+    if (cancelled && cancelled()) reject("VdbCancelled");
+}
+
+const VdbDatasetDefinition& requireGroup(const VdbCodecProfile& profile, VdbDirection direction, Format format) {
+    const auto* group = vdbDatasetByCode(profile.typeCode);
+    if (!group) reject("VdbDatasetUnknown: " + profile.typeCode);
+    const auto decision = vdbDatasetDirection(*group, direction);
+    if (decision.status != VdbMappingStatus::ModelDefined || decision.declaredFormat != format)
+        reject("VdbFileFormatMismatch: " + profile.typeCode);
+    return *group;
+}
+
+std::string text(const QString& value) { return value.toUtf8().toStdString(); }
+
+bool space(char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; }
+
+bool jsonNumber(std::string_view token) {
+    std::size_t i=0;
+    const auto take=[&](char c){if(i==token.size() || token[i]!=c)return false;++i;return true;};
+    const auto digits=[&]{
+        const auto first=i;
+        while(i<token.size() && token[i]>='0' && token[i]<='9')++i;
+        return first!=i;
+    };
+    take('-');
+    if(!take('0') && !digits())return false;
+    if(take('.') && !digits())return false;
+    if(take('e') || take('E')) {
+        if(!take('+'))take('-');
+        if(!digits())return false;
+    }
+    return i==token.size();
+}
+
+QJsonValue scalar(std::string_view token) {
+    // Wrapping one JSON value works across the Qt6 versions supported by the SDK.
+    QByteArray array("[");
+    array.append(token.data(), static_cast<qsizetype>(token.size())).append(']');
+    QJsonParseError err;
+    const auto document = QJsonDocument::fromJson(array, &err);
+    if (err.error != QJsonParseError::NoError || !document.isArray() || document.array().size() != 1)
+        reject("VdbInvalidJsonValue");
+    const auto value = document.array().at(0);
+    if (value.isArray() || value.isObject()) reject("VdbExpectedScalar");
+    if (value.isDouble() && !jsonNumber(token)) reject("VdbInvalidJsonValue");
+    if (value.isString() && !value.toString().isValidUtf16()) reject("VdbInvalidUnicode");
+    return value;
+}
+
+// Only the admitted record envelope is parsed here; Qt validates individual
+// scalar tokens. Retaining original number tokens avoids binary64 round-trips
+// and lets duplicate keys be diagnosed before a map can overwrite them.
+class Cursor {
+public:
+    explicit Cursor(std::string_view input) : input_(input) {}
+    bool consume(char c) {
+        skipSpace();
+        if (pos_ == input_.size() || input_[pos_] != c) return false;
+        ++pos_;
+        return true;
+    }
+    void expect(char c) {
+        if (!consume(c)) reject("VdbJsonStructure: byte " + std::to_string(pos_));
+    }
+    bool done() { skipSpace(); return pos_ == input_.size(); }
+    std::string_view token() {
+        skipSpace();
+        const auto start = pos_;
+        if (pos_ < input_.size() && input_[pos_] == '"') {
+            ++pos_;
+            while (pos_ < input_.size()) {
+                char c = input_[pos_++];
+                if (c == '"') return input_.substr(start, pos_ - start);
+                if (c == '\\' && pos_ < input_.size()) ++pos_;
+            }
+            reject("VdbUnterminatedString");
+        }
+        while (pos_ < input_.size() && !space(input_[pos_]) &&
+               input_[pos_] != ',' && input_[pos_] != '}' && input_[pos_] != ']') ++pos_;
+        if (start == pos_) reject("VdbMissingValue");
+        return input_.substr(start, pos_ - start);
+    }
+    std::string key() {
+        const auto value = scalar(token());
+        if (!value.isString()) reject("VdbFieldNameExpected");
+        return text(value.toString());
+    }
+private:
+    void skipSpace() { while (pos_ < input_.size() && space(input_[pos_])) ++pos_; }
+    std::string_view input_;
+    std::size_t pos_ = 0;
+};
+
+struct Decimal {
+    std::string digits; // normalized signed significand; zero canonicalizes to "0".
+    std::int64_t exponent = 0;
+    bool operator==(const Decimal&) const = default;
+};
+
+Decimal decimal(std::string_view token) {
+    Decimal value;
+    const auto exponentAt = token.find_first_of("Ee");
+    auto mantissa = token.substr(0, exponentAt);
+    if (exponentAt != token.npos) {
+        auto exponent = token.substr(exponentAt + 1);
+        if (exponent.starts_with('+')) exponent.remove_prefix(1);
+        const auto end = exponent.data() + exponent.size();
+        const auto parsed = std::from_chars(exponent.data(), end, value.exponent);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || value.exponent < -100000 || value.exponent > 100000)
+            reject("VdbNumberRange");
+    }
+    const bool negative = mantissa.starts_with('-');
+    if (negative) mantissa.remove_prefix(1);
+    const auto point = mantissa.find('.');
+    if (point != mantissa.npos) value.exponent -= static_cast<std::int64_t>(mantissa.size() - point - 1);
+    for (char c : mantissa) if (c != '.') value.digits.push_back(c);
+    const auto first = value.digits.find_first_not_of('0');
+    if (first == std::string::npos) return {"0", 0};
+    value.digits.erase(0, first);
+    while (value.digits.back() == '0') { value.digits.pop_back(); ++value.exponent; }
+    if (negative) value.digits.insert(value.digits.begin(), '-');
+    return value;
+}
+
+std::set<std::string_view> requiredCodes(const VdbCodecProfile& profile, const VdbDatasetDefinition& group) {
+    if (profile.layoutEvidence.empty() || profile.layout == VdbJsonLayout::Unspecified)
+        reject("VdbJsonLayoutUnconfirmed");
+    if (profile.layout != VdbJsonLayout::SingleRecord && profile.layout != VdbJsonLayout::RecordArray &&
+        profile.layout != VdbJsonLayout::NamedRecordArray) reject("VdbJsonLayoutInvalid");
+    if ((profile.layout == VdbJsonLayout::NamedRecordArray) != !profile.arrayMember.empty())
+        reject("VdbJsonMemberMismatch");
+    if (!profile.maxRecords || !profile.maxJsonBytes || profile.maxJsonBytes >= std::numeric_limits<int>::max())
+        reject("VdbInvalidCodecBudget");
+    std::set<std::string_view> required;
+    for (const auto& field : vdbStandardFields(group)) {
+        const auto* project = vdbFieldByProjectRow(field.projectRow);
+        if (field.constraint == "必填" || (project && project->requirement == VdbRequirement::Required))
+            required.insert(field.code);
+    }
+    for (const auto& code : profile.requiredWireCodes) {
+        const auto* field = vdbStandardFieldByCode(group, code);
+        if (!field) reject("VdbUnrecognizedRequiredField: " + code);
+        required.insert(field->code);
+    }
+    return required;
+}
+
+void checkValue(const VdbStandardField& field, std::string_view token, const QJsonValue& value,
+                const VdbCodecProfile& profile) {
+    if (value.isNull()) return; // Presence/non-null is checked separately for each required field.
+    const auto* project = vdbFieldByProjectRow(field.projectRow);
+    auto type = field.valueType;
+    if (type.empty() && project && project->shape == VdbValueShape::Text) type = "string";
+    if (type == "date") {
+        if (profile.datePattern.empty()) reject("VdbDateFormatUnconfirmed: " + std::string(field.code));
+        const auto pattern = QString::fromUtf8(profile.datePattern);
+        const auto dateText = value.toString();
+        const auto date = QDate::fromString(dateText,pattern);
+        if (value.isString() && date.isValid() && date.toString(pattern) == dateText) return;
+    } else if (type == "string" || type == "String") {
+        if (value.isString()) return;
+    } else if (type == "int" && value.isDouble()) {
+        const char* end = token.data() + token.size();
+        std::int64_t number = 0;
+        auto parsed = std::from_chars(token.data(), end, number);
+        if (parsed.ec == std::errc{} && parsed.ptr == end) return;
+    } else if ((type == "double" || type == "decimal") && value.isDouble()) {
+        const auto exact = decimal(token);
+        const auto precision=field.decimals>=0?field.decimals:(project?project->decimals:-1);
+        if (precision >= 0 && exact.exponent < -precision)
+            reject("VdbFieldPrecision: " + std::string(field.code));
+        return;
+    }
+    reject("VdbFieldType: " + std::string(field.code));
+}
+
+bool present(const QJsonValue& value) {
+    return !value.isNull() && (!value.isString() || !value.toString().trimmed().isEmpty());
+}
+
+VdbRecord readRecord(Cursor& cursor, const VdbDatasetDefinition& group, const VdbCodecProfile& profile,
+                     const std::set<std::string_view>& required) {
+    VdbRecord record;
+    std::set<std::string> seen;
+    auto missing = required;
+    cursor.expect('{');
+    if (!cursor.consume('}')) {
+        do {
+            const auto name = cursor.key();
+            if (!seen.insert(name).second) reject("VdbDuplicateField: " + name);
+            cursor.expect(':');
+            auto token = cursor.token();
+            const auto value = scalar(token);
+            const bool topAlias = group.typeCode == "VDB_3" && name == "Top_MD";
+            const auto* standard = vdbStandardFieldByCode(group, topAlias ? "MD" : name);
+            if (!standard) reject("VdbUnknownField: " + name);
+            checkValue(*standard, token, value, profile);
+            if (present(value)) missing.erase(standard->code);
+            if (standard->projectRow == 27) {
+                auto prior = std::find_if(record.properties.begin(), record.properties.end(),
+                                          [](const VdbProperty& p) { return p.projectRow == 27; });
+                if (prior != record.properties.end()) {
+                    if (!value.isDouble() || prior->valueJson == "null" ||
+                        decimal(prior->valueJson) != decimal(token))
+                        reject("VdbFieldAliasConflict: Top_MD / MD");
+                    continue;
+                }
+            }
+            record.properties.push_back({standard->projectRow,std::string(standard->code),std::string(token)});
+        } while (cursor.consume(','));
+        cursor.expect('}');
+    }
+    if (!missing.empty()) reject("VdbMissingField: " + std::string(*missing.begin()));
+    if (record.properties.empty()) reject("VdbNoMappedFields");
+    return record;
+}
+
+QByteArray encodeJsonString(std::string_view value) {
+    QJsonArray array;
+    array.append(QString::fromUtf8(value.data(),static_cast<qsizetype>(value.size())));
+    auto bytes = QJsonDocument(array).toJson(QJsonDocument::Compact);
+    return bytes.mid(1, bytes.size() - 2);
+}
+
+void decodeJson(QFile& file, const VdbCodecProfile& profile, const VdbDatasetDefinition& group,
+                VdbDecodedFile& result, const CancelCheck& cancelled) {
+    const auto required = requiredCodes(profile,group);
+    if (file.size() < 1 || static_cast<std::uint64_t>(file.size()) > profile.maxJsonBytes)
+        reject("VdbJsonSize");
+    auto bytes = file.read(static_cast<qint64>(profile.maxJsonBytes + 1));
+    if (file.error() != QFileDevice::NoError || bytes.size() != file.size())
+        reject("VdbFileChangedOrUnreadable");
+    Cursor cursor({bytes.constData(),static_cast<std::size_t>(bytes.size())});
+    const bool named = profile.layout == VdbJsonLayout::NamedRecordArray;
+    if (named) {
+        cursor.expect('{');
+        if (cursor.key() != profile.arrayMember) reject("VdbJsonMemberMismatch");
+        cursor.expect(':');
+    }
+    auto appendRecord = [&] {
+        checkCancel(cancelled);
+        if (result.records.size() >= profile.maxRecords) reject("VdbRecordBudget");
+        try { result.records.push_back(readRecord(cursor, group, profile, required)); }
+        catch (const std::runtime_error& e) {
+            reject(std::string(e.what()) + " (record " + std::to_string(result.records.size() + 1) + ")");
+        }
+    };
+    if (profile.layout == VdbJsonLayout::SingleRecord) appendRecord();
+    else {
+        cursor.expect('[');
+        if (cursor.consume(']')) reject("VdbEmptyResource");
+        do { appendRecord(); } while (cursor.consume(','));
+        cursor.expect(']');
+    }
+    if (named) cursor.expect('}');
+    if (!cursor.done()) reject("VdbJsonTrailingData");
+}
+} // namespace
+
+bool decodeVdbFile(const VdbCodecProfile& profile, Format declaredFormat, const std::string& path,
+                   VdbDecodedFile& result, std::string& error, const CancelCheck& cancelled) {
+    result = {};
+    error.clear();
+    try {
+        checkCancel(cancelled);
+        const auto& group = requireGroup(profile,VdbDirection::Download,declaredFormat);
+        QFile file(QString::fromUtf8(path));
+        if (!QFileInfo(file).isFile() || !file.open(QIODevice::ReadOnly)) reject("VdbFileUnreadable");
+        VdbDecodedFile staged;
+        if (declaredFormat == Format::Json) {
+            staged.model.path = path;
+            staged.model.kind = "vdb-json";
+            staged.model.status = "parsed";
+            decodeJson(file,profile,group,staged,cancelled);
+            detail::projectVdbRecords(group,staged,cancelled);
+        } else {
+            if (declaredFormat == Format::Las) {
+                if (!profile.maxLasBytes || static_cast<std::uint64_t>(file.size()) > profile.maxLasBytes)
+                    reject("VdbLasSize");
+                staged.model = detail::parseVdbLas2(path,profile.boundLasWellName,cancelled);
+            } else staged.model = detail::parseVdbSegy(path,cancelled);
+            if (staged.model.status == "failed" ||
+                std::any_of(staged.model.issues.begin(),staged.model.issues.end(),
+                            [](const ParseIssue& issue) { return issue.blocking; }))
+                reject("VdbInvalidBinary: " + staged.model.message);
+        }
+        checkCancel(cancelled);
+        result = std::move(staged);
+        return true;
+    } catch (const std::exception& e) { error = e.what(); return false; }
+}
+
+namespace {
+bool writeRevision(VdbDirection direction, const VdbCodecProfile& profile, std::span<const VdbRecord> records,
+                   const std::string& path, std::string& error, const CancelCheck& cancelled) {
+    error.clear();
+    try {
+        checkCancel(cancelled);
+        const auto& group = requireGroup(profile,direction,Format::Json);
+        const auto required = requiredCodes(profile,group);
+        if (records.empty() || records.size() > profile.maxRecords) reject("VdbRecordBudget");
+        if (profile.layout == VdbJsonLayout::SingleRecord && records.size() != 1) reject("VdbRecordCardinality");
+        const QString destination = QString::fromUtf8(path);
+        QTemporaryFile file(QFileInfo(destination).absolutePath() + "/.vdb-payload-XXXXXX");
+        if (!file.open()) reject("VdbOutputUnavailable");
+        std::uint64_t remaining = profile.maxJsonBytes;
+        auto write = [&](std::string_view bytes) {
+            if (bytes.size() > remaining) reject("VdbJsonSize");
+            const auto count = static_cast<qint64>(bytes.size());
+            if (file.write(bytes.data(),count) != count) reject("VdbOutputWriteFailed");
+            remaining -= bytes.size();
+        };
+        if (profile.layout == VdbJsonLayout::NamedRecordArray) { write("{"); write(encodeJsonString(profile.arrayMember).toStdString()); write(":"); }
+        if (profile.layout != VdbJsonLayout::SingleRecord) write("[");
+        bool firstRecord = true;
+        for (const auto& record : records) {
+            checkCancel(cancelled);
+            if (!firstRecord) write(",");
+            firstRecord = false;
+            write("{");
+            std::set<std::string_view> seen;
+            auto missing = required;
+            for (const auto& property : record.properties) {
+                const auto* field = vdbStandardFieldByCode(group,property.wireCode);
+                if (!field || field->projectRow != property.projectRow)
+                    reject("VdbFieldBinding: " + property.wireCode);
+                if (!seen.insert(field->code).second) reject("VdbDuplicateField: " + property.wireCode);
+                if (property.valueJson.empty() || property.valueJson.size() > remaining) reject("VdbJsonSize");
+                Cursor valueCursor(property.valueJson);
+                const auto token = valueCursor.token();
+                const auto value = scalar(token);
+                if (!valueCursor.done()) reject("VdbInvalidJsonValue");
+                checkValue(*field,token,value,profile);
+                if (present(value)) missing.erase(field->code);
+                if (seen.size() > 1) write(",");
+                write(encodeJsonString(field->code).toStdString()); write(":"); write(token);
+            }
+            if (!missing.empty()) reject("VdbMissingField: " + std::string(*missing.begin()));
+            if (seen.empty()) reject("VdbNoMappedFields");
+            write("}");
+        }
+        if (profile.layout != VdbJsonLayout::SingleRecord) write("]");
+        if (profile.layout == VdbJsonLayout::NamedRecordArray) write("}");
+        checkCancel(cancelled);
+        if (!file.flush()) reject("VdbOutputWriteFailed");
+        file.close();
+        if (!file.rename(destination)) reject("VdbOutputPublishFailed");
+        file.setAutoRemove(false);
+        return true;
+    } catch (const std::exception& e) { error = e.what(); return false; }
+}
+} // namespace
+
+bool writeVdbJsonFile(const VdbCodecProfile& profile, std::span<const VdbRecord> records,
+                      const std::string& path, std::string& error, const CancelCheck& cancelled) {
+    return writeRevision(VdbDirection::Upload,profile,records,path,error,cancelled);
+}
+
+bool writeVdbLocalRevisionFile(const VdbCodecProfile& profile, std::span<const VdbRecord> records,
+                               const std::string& path, std::string& error, const CancelCheck& cancelled) {
+    return writeRevision(VdbDirection::Download,profile,records,path,error,cancelled);
+}
+
+} // namespace paleo::data

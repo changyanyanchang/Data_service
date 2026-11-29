@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include <limits>
+#include <optional>
 #include <cmath>
 
 namespace paleo::data {
@@ -28,6 +29,15 @@ struct DepthInfo {
 
 // 单井基础信息；坐标顺序约定 wellheadX 为东向或经度，wellheadY 为北向或纬度。
 // 原始坐标轴序没有确认时，不直接写入 wellheadX/wellheadY，应先在导入问题中保留原值。
+struct WellHeaderDetails {
+    double longitude = Missing, latitude = Missing;
+    double projectedX = Missing, projectedY = Missing;
+    double surfaceElevation = Missing, kellyBushingElevation = Missing, plannedVerticalDepth = Missing;
+    std::string geographicCrs, geographicUnit, projectedCrs, projectedUnit;
+    std::string declaredCrs, declaredCoordinateUnit; // 来源声明，坐标对归属尚未确认
+    std::string surfaceElevationUnit, kellyBushingUnit, plannedVerticalDepthUnit, verticalReference;
+    std::string wellCategory, spudDate, drilledDate, symbol;
+};
 struct WellInfo {
     std::string wellName; // 井名，如 SYNTH-1
     std::string fieldName; // 油田或工区名称
@@ -38,6 +48,8 @@ struct WellInfo {
     std::string coordinateUnit; // 井口 X/Y 坐标单位，如 m、ft 或 degree；空表示未知
     double totalDrilledDepth = Missing; // 报告中的总井深，采用 WellDataset.defaultDepthInfo
     std::string remark; // 其他需要保留的说明
+    std::string uwi; // 已确认的唯一井标识；空表示资料尚未建立此身份。
+    std::optional<WellHeaderDetails> headerDetails;
 };
 
 // 同一组曲线共用的显式深度数组；深度类型与单位由所属 LogSet.depthInfo 给出。
@@ -148,15 +160,18 @@ struct SampleTable {
     std::vector<SampleRecord> samples; // 本表的样品记录数组
 };
 
-// 一个测斜测点，只保存测量井深、井斜角和方位角这三项输入。
+// 一个测斜测点。附加坐标、偏移和垂深来自原件，保留未提供的分量。
 // measuredDepth 固定为 MD，使用井默认 depthUnit 和 mdReference，不随 depthType 改变。
 struct SurveyPoint {
     double measuredDepth = Missing; // 测量井深 MD，采用井默认深度单位与 MD 起算面
     double inclinationDegrees = Missing; // 相对向下铅垂方向的井斜角，单位为度
     double azimuthDegrees = Missing; // 方位角，单位为度
+    double verticalDepth = Missing, eastOffset = Missing, northOffset = Missing;
+    double projectedX = Missing, projectedY = Missing, elevation = Missing;
+    std::string horizontalBranch;
 };
 
-// 一组测斜输入；轨迹计算另行实现，不在本组重复保存垂深和坐标结果。
+// 一组测斜输入。由测斜推算的轨迹与来源观测值分别处理。
 // 原始报告保留在 WellDataset.sourceFiles；角度导入时核对并统一为度。
 struct TrajectorySurvey {
     std::string surveyName; // 测斜表名称，如完钻测斜
@@ -172,6 +187,7 @@ struct TimeDepthPoint {
     double x = Missing;
     double y = Missing;
     double z = Missing;
+    double verticalDepth = Missing; // 原件同时给出的 TVD，可与主轴和位置 Z 并存
 };
 
 // 井级时深关系，放在 WellDataset 下与 wellbore 并列，供地震数据使用。
@@ -192,6 +208,26 @@ struct TimeDepthTable {
     DepthInfo positionDepthInfo;
     std::string coordinateSystem;
     std::string coordinateUnit;
+};
+
+enum class SeismicInterpretationKind { Fault, Horizon, FaultBoundary };
+enum class SeismicDimension { Line2D=0, Survey3D=1, Unknown=2 };
+enum class SeismicVerticalDomain { Unknown, Time, Depth };
+struct SeismicInterpretationPoint {
+    std::string lineName, cdp, inlineLabel, crosslineLabel, stickLabel;
+    double x=Missing, y=Missing, longitude=Missing, latitude=Missing;
+    double zTime=Missing, zDepth=Missing;
+};
+struct SeismicInterpretation {
+    SeismicInterpretationKind kind=SeismicInterpretationKind::Horizon;
+    SeismicDimension dimension=SeismicDimension::Unknown;
+    SeismicVerticalDomain domain=SeismicVerticalDomain::Unknown;
+    std::string name, surveyName, coordinateSystem, coordinateUnit, verticalUnit, verticalReference;
+    std::vector<SeismicInterpretationPoint> points;
+};
+struct SeismicInterpretationInfo {
+    long long id=0, sourceId=0, pointCount=0;
+    SeismicInterpretation description; // Metadata only. Read points by page.
 };
 
 // 地震层位文件中的一行：INLINE、XLINE、X、Y、Z 时间。
@@ -317,7 +353,16 @@ struct CorePhotoTrack {
     std::vector<CorePhoto> photos; // 照片对象数组，每张照片独立保存深度范围
 };
 
-// 原型只支持一个主井筒，相关业务数据直接放在对应集合中。
+// A01 单井相证据。深度为原件的 MD，单位和基准保存在所属井筒的深度约定中。
+struct FaciesEvidence {
+    double topMeasuredDepth=Missing, bottomMeasuredDepth=Missing;
+    std::string evidenceType, evidenceCode, evidenceDescription, logFaciesTag;
+    // Local interpretation context. The source file is also indexed independently.
+    std::string interpretationMethod, localAssessment;
+    std::vector<std::string> inputSha256;
+};
+
+// 一个来源成员所携带的井筒数据；入库时显式身份可指定主井筒或分支井筒。
 struct WellboreData {
     std::string wellboreName = "主井筒"; // 井筒显示名称
     std::vector<LogSet> logSets; // 测井曲线组
@@ -326,6 +371,7 @@ struct WellboreData {
     std::vector<SampleTable> sampleTables; // 样品分析表
     std::vector<TrajectorySurvey> trajectories; // 测斜资料组
     std::vector<CorePhotoTrack> corePhotoTracks; // 岩心照片道，每个道包含多张照片
+    std::vector<FaciesEvidence> faciesEvidence;
 };
 
 // 附件文件独立保存在硬盘上；同一文件关联多个对象时可建立多条关联记录。
@@ -343,7 +389,7 @@ struct Attachment {
 struct WellDataset {
     WellInfo wellInfo; // 井基础属性
     DepthInfo defaultDepthInfo; // 样品与照片共用的井深度约定；测斜采用其中的 MD 单位与起算面
-    WellboreData wellbore; // 单个主井筒资料
+    WellboreData wellbore; // 单个来源成员的井筒资料
     std::vector<TimeDepthTable> timeDepthRelations; // 井级时深关系，供地震标定及深度—时间转换使用
     std::vector<Attachment> attachments; // 照片、报告等附件关联
     std::vector<std::string> sourceFiles; // 原始资料文件路径清单

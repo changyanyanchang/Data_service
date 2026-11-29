@@ -1,0 +1,17 @@
+#pragma once
+#include "paleo_data/vdb_sync.h"
+#include <QString>
+#include <optional>
+class QWidget;
+struct VdbProjectPreset {
+    paleo::data::VdbBinding binding;
+    paleo::data::vdb::ReceiveScope scope;
+    QString owners,timeZone;
+};
+struct VdbWindowOptions {
+    std::string channel;
+    std::string agentPath;
+    std::optional<paleo::data::vdb::TransportSettings> fixedConnection;
+    std::optional<VdbProjectPreset> projectPreset;
+};
+void showVdbWorkstation(QWidget* parent,const QString& projectPath,VdbWindowOptions options={});

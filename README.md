@@ -97,6 +97,7 @@ if (service.readCurveSlice(curveId, paleo::data::Missing,
 
 ## 阅读顺序
 
+- **VDB 工作站与本地联调。** SDK 0.2 扩展了井、轨迹和地震解释等按值传递的 C++ 对象。升级 0.1 的宿主时，使用配套头文件重新编译并链接。联网收发由可选的 `PDS_BUILD_VDB` 组件提供，工作站协议主版本为 1。字段、格式和验收步骤见[附件交换依据](docs/vdb-exchange-contract.md)和[本地模拟工作站](tests/vdb_simulator/README.md)。
 - [宿主嵌入、资产版本目录与只读会话](docs/workstation-embedding.md)
 
 - [接口与界面演示](docs/api-demo.md)

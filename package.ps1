@@ -27,6 +27,14 @@ if(-not (Get-Command $Dumpbin -ErrorAction SilentlyContinue)){throw 'Use an MSVC
 $binaryDirectory=$BuildDirectory
 if(-not (Test-Path -LiteralPath (Join-Path $binaryDirectory 'paleo_data_demo.exe'))){$binaryDirectory=Join-Path $BuildDirectory $Configuration}
 if(-not (Test-Path -LiteralPath (Join-Path $binaryDirectory 'paleo_data_demo.exe'))){throw 'Build paleo_data_demo before packaging.'}
+$cache=Join-Path $BuildDirectory 'CMakeCache.txt'
+if(-not (Test-Path -LiteralPath $cache)){throw 'The build directory has no CMake cache.'}
+$vdbEnabled=[bool](Select-String -LiteralPath $cache -Pattern '^PDS_BUILD_VDB:BOOL=(1|ON|TRUE|YES)$' -Quiet)
+$requiredPrograms=@('paleo_data_snapshot_worker.exe')
+if($vdbEnabled){$requiredPrograms+='paleo_vdb_agent.exe'}
+foreach($required in $requiredPrograms){
+    if(-not (Test-Path -LiteralPath (Join-Path $binaryDirectory $required))){throw "Build the required runtime first: $required"}
+}
 if(Test-Path -LiteralPath $OutputDirectory){throw 'Choose a new OutputDirectory; existing package contents are never merged.'}
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 $OutputDirectory=(Resolve-Path -LiteralPath $OutputDirectory).Path
@@ -40,11 +48,22 @@ foreach($name in @('paleo_data_demo.exe','paleo_data_cli.exe','facies_feature_ex
     if(Test-Path -LiteralPath $file){Copy-Item -LiteralPath $file -Destination $OutputDirectory}
 }
 $exampleDirectory=$ExampleBuildDirectory
+foreach($program in $requiredPrograms){Copy-Item -LiteralPath (Join-Path $binaryDirectory $program) -Destination $OutputDirectory}
 if(Test-Path -LiteralPath (Join-Path $exampleDirectory $Configuration)){$exampleDirectory=Join-Path $exampleDirectory $Configuration}
 if(Test-Path -LiteralPath $exampleDirectory){Get-ChildItem -LiteralPath $exampleDirectory -Filter 'example_*.exe' -File | ForEach-Object {Copy-Item -LiteralPath $_.FullName -Destination $OutputDirectory}}
 $deployMode=if($Configuration -eq 'Debug'){'--debug'}else{'--release'}
 & $deploy $deployMode --compiler-runtime --no-translations --no-opengl-sw --dir $OutputDirectory (Join-Path $OutputDirectory 'paleo_data_demo.exe')
 if($LASTEXITCODE -ne 0){throw 'Qt runtime deployment failed'}
+if($vdbEnabled){
+    $suffix=if($Configuration -eq 'Debug'){'d'}else{''}
+    foreach($plugin in @("tls/qschannelbackend$suffix.dll","sqldrivers/qsqlite$suffix.dll")){
+        $source=Join-Path $QtRoot ('plugins/'+$plugin)
+        if(-not (Test-Path -LiteralPath $source -PathType Leaf)){throw "Required Qt workstation plugin is missing: $plugin"}
+        $target=Join-Path $OutputDirectory $plugin
+        New-Item -ItemType Directory -Path (Split-Path $target -Parent) -Force | Out-Null
+        Copy-Item -LiteralPath $source -Destination $target -Force
+    }
+}
 $offscreen=Join-Path $QtRoot 'plugins/platforms/qoffscreen.dll'
 if(Test-Path -LiteralPath $offscreen){Copy-Item -LiteralPath $offscreen -Destination (Join-Path $OutputDirectory 'platforms/qoffscreen.dll') -Force}
 $freexl=Join-Path $binaryDirectory 'paleo_freexl.dll'
@@ -120,6 +139,19 @@ foreach($document in @('api-demo.md','cpp-reading-guide.md','segyio-guide.md','h
 }
 $examplesOutput=Join-Path $OutputDirectory 'examples';New-Item -ItemType Directory -Path $examplesOutput | Out-Null
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'examples/getting_started') -Destination $examplesOutput -Recurse
+if($vdbEnabled){
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'examples/vdb_workstation') -Destination $examplesOutput -Recurse
+    foreach($document in @('vdb-integration-plan.md','vdb-exchange-contract.md','workstation-embedding.md')){
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('docs/'+$document)) -Destination $docsOutput
+    }
+    $versionLine=Select-String -LiteralPath $cache -Pattern '^CMAKE_PROJECT_VERSION:STATIC=(.+)$'
+    if(-not $versionLine){throw 'The SDK build has no project version.'}
+    $manifest=[ordered]@{component='vdb_exchange';sdkVersion=$versionLine.Matches[0].Groups[1].Value;workstationProtocol=1;agent='paleo_vdb_agent.exe';sha256=[ordered]@{}}
+    foreach($file in @('paleo_vdb_agent.exe','paleo_data_snapshot_worker.exe',"Qt6Network$suffix.dll","tls/qschannelbackend$suffix.dll","sqldrivers/qsqlite$suffix.dll")){
+        $manifest.sha256[$file]=(Get-FileHash -LiteralPath (Join-Path $OutputDirectory $file) -Algorithm SHA256).Hash
+    }
+    $manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'vdb-component.json') -Encoding utf8
+}
 foreach($notice in @('sbm/README.md','sbm/PATCHES.md','segyio/License.md','segyio/PATCHES.md','glm/copying.txt','freexl/NOTICE.txt','freexl/freexl-2.0.0/COPYING','freexl/LGPL-2.1.txt','paleo_io/NOTICE.txt')){
     $destination=Join-Path $OutputDirectory ('third-party-notices/'+$notice)
     New-Item -ItemType Directory -Path (Split-Path $destination -Parent) -Force | Out-Null

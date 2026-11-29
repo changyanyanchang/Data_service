@@ -1,4 +1,7 @@
 #include "mainwindow.h"
+#ifdef PDS_ENABLE_VDB_WINDOW
+#include "vdb/window.h"
+#endif
 #include "plotwidgets.h"
 #include "apidemo.h"
 #include <QAction>
@@ -74,6 +77,9 @@ void MainWindow::setupUi(){
     auto action=[&](const QString& text,const char* name,const std::function<void()>& fn){auto* a=bar->addAction(text);a->setObjectName(QString::fromLatin1(name));connect(a,&QAction::triggered,this,fn);lockedActions_.push_back(a);return a;};
     action(QStringLiteral("新建工区"),"newProject",[this]{newProject();});
     action(QStringLiteral("打开工区"),"openProject",[this]{chooseOpenProject();});
+#ifdef PDS_ENABLE_VDB_WINDOW
+    action(QStringLiteral("VDB 联调"),"vdbWorkstation",[this]{showVdbWorkstation(this,q(service_.projectPath()));});
+#endif
     action(QStringLiteral("导入目录"),"importDirectory",[this]{importDirectory();});
     action(QStringLiteral("刷新"),"refresh",[this]{if(ready())refreshAll();});
     action(QStringLiteral("备份数据库"),"backupDatabase",[this]{backupDatabase();});

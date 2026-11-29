@@ -1,4 +1,7 @@
 #include "project_store.h"
+#include "well_identity_store.h"
+#include "wellbore_identity_store.h"
+#include "seismic_interpretation_store.h"
 #include "interpretation_store.h"
 #include "object_revision_schema.h"
 #include "model_change_journal.h"
@@ -100,7 +103,7 @@ bool ProjectStore::open(const QString& directory,bool create,const QString& proj
     db=QSqlDatabase::addDatabase("QSQLITE",connection);db.setDatabaseName(dir.filePath("data.sqlite"));
     if(readOnly)db.setConnectOptions("QSQLITE_OPEN_READONLY");
     if(!db.open()){error=s(db.lastError().text());close();return false;}
-    if(!create&&!readOnly){QSqlQuery version;if(!exec("SELECT value FROM ds_meta WHERE key='model_change_schema'",{},error,&version)){close();return false;}if(version.next()&&version.value(0).toString()!="1"){error="UnsupportedModelChangeVersion: writes refused";close();return false;}}
+    if(!create&&!readOnly){QSqlQuery version;if(!exec("SELECT value FROM ds_meta WHERE key='model_change_schema'",{},error,&version)){close();return false;}if(version.next()&&!supportedModelChangeVersion(version.value(0).toString())){error="UnsupportedModelChangeVersion: writes refused";close();return false;}}
     if(!exec("PRAGMA foreign_keys=ON",{},error)||!exec("PRAGMA busy_timeout=5000",{},error)||(!readOnly&&(!exec("PRAGMA journal_mode=WAL",{},error)||!exec("PRAGMA synchronous=FULL",{},error)))){close();return false;}
     if(!create){QSqlQuery r;if(!exec("SELECT value FROM ds_meta WHERE key='schema_version'",{},error,&r)||!r.next()||r.value(0).toInt()!=1){error="工区格式不受支持";close();return false;}if(!exec("SELECT value FROM ds_meta WHERE key='project_name'",{},error,&r))return false;if(r.next())name=r.value(0).toString();
         if(readOnly)return true;
@@ -154,10 +157,25 @@ CREATE TABLE changes(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT,entity_id IN
 }
 bool ProjectStore::ensureWell(const WellInfo& w,long long& id,std::string& e){
     if(w.wellName.empty()){e="井名为空，不能保存";return false;}QSqlQuery r;
-    if(!exec("INSERT INTO wells(name,field_name,well_type,x,y,crs,unit,total_depth,remark) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(name) DO NOTHING",{q(w.wellName),q(w.fieldName),q(w.wellType),number(w.wellheadX),number(w.wellheadY),q(w.coordinateSystem),q(w.coordinateUnit),number(w.totalDrilledDepth),q(w.remark)},e))return false;
-    if(!exec("SELECT id FROM wells WHERE name=?",{q(w.wellName)},e,&r)||!r.next()){if(e.empty())e="井保存失败";return false;}id=r.value(0).toLongLong();return true;
+    if(!w.uwi.empty()){
+        std::optional<long long> matched;
+        if(!findConfirmedUwi(*this,w.uwi,matched,e))return false;
+        if(!matched){e="Unconfirmed well UWI";return false;}
+        id=*matched;return true;
+    }
+    if(!exec("SELECT id FROM wells WHERE name=? ORDER BY id LIMIT 2",{q(w.wellName)},e,&r))return false;
+    if(r.next()){
+        const auto candidate=r.value(0).toLongLong();
+        if(r.next()){e="AmbiguousWellName: select well by confirmed identity";return false;}
+        id=candidate;return true;
+    }
+    r.finish();return insertWellRow(*this,w,id,e);
 }
 bool ProjectStore::removeSourceObjects(long long id,std::string& e){
+    if(!clearBoundMembers(*this,id,e))return false;
+    bool hasGeometry=false;
+    if(!hasSeismicInterpretations(*this,hasGeometry,e) ||
+       (hasGeometry&&!exec("DELETE FROM seismic_interpretations WHERE source_id=?",{id},e)))return false;
     for(const QString table:{"source_coordinate_systems","log_sets","tracks","sample_tables","well_objects","horizons","maps","source_tables","volumes"})if(!exec("DELETE FROM "+table+" WHERE source_id=?",{id},e))return false;
     return exec("UPDATE sources SET active=0 WHERE id=?",{id},e);
 }

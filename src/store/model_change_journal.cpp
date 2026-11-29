@@ -2,6 +2,8 @@
 #include "well_query_index.h"
 #include "well_data_query_index.h"
 #include "project_store.h"
+#include "seismic_interpretation_store.h"
+#include "well_header_store.h"
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QSqlError>
@@ -57,14 +59,43 @@ QString relationWell(const QString& table,const QString& id,const QString& key="
     return "(SELECT well_id FROM "+table+" WHERE "+key+"="+id+")";
 }
 bool installTriggers(ProjectStore& store,std::string& error) {
+    QSqlQuery uwiColumn;
+    if(!raw(store,"SELECT 1 FROM pragma_table_info('wells') WHERE name='uwi'",{},error,&uwiColumn))return false;
+    const bool hasUwi=uwiColumn.next();uwiColumn.finish();
     QSqlQuery tables;if(!raw(store,"SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",{},error,&tables))return false;
     QStringList names;while(tables.next())names.push_back(tables.value(0).toString());tables.finish();
+    if(names.contains("wellbore_published_members")){
+        // A header-only publication has no child in log_sets/tracks/etc. Keep
+        // its source revision observable to conflict detection after native edits.
+        const auto changedSources=[](const QString& wellId){
+            return "INSERT INTO pds_model_dirty SELECT 'source',source_id,source_id,0 FROM wellbore_published_members WHERE well_id="+wellId+
+                " AND (SELECT operation_id FROM pds_model_context WHERE singleton=1) IS NOT NULL ON CONFLICT(kind,object_id) DO NOTHING;";
+        };
+        QStringList conditions;
+        for(const auto& column:QStringList{"name","field_name","well_type","x","y","crs","unit","total_depth","remark","depth_json"})
+            conditions.append("OLD."+column+" IS NOT NEW."+column);
+        if(hasUwi)conditions.append("OLD.uwi IS NOT NEW.uwi");
+        if(!raw(store,"CREATE TRIGGER IF NOT EXISTS pds_model_member_well_u AFTER UPDATE ON wells WHEN "+conditions.join(" OR ")+
+            " BEGIN "+changedSources("NEW.id")+" END",{},error))return false;
+        if(names.contains("well_header_details")){
+            for(const auto& event:QStringList{"INSERT","UPDATE","DELETE"}){
+                const auto row=event=="DELETE"?QStringLiteral("OLD"):QStringLiteral("NEW");
+                if(!raw(store,"CREATE TRIGGER IF NOT EXISTS pds_model_member_header_"+event.left(1)+" AFTER "+event+
+                    " ON well_header_details BEGIN "+changedSources(row+".well_id")+" END",{},error))return false;
+            }
+        }
+    }
     for(const auto& table:names){
-        if(table.startsWith("pds_model_")||table.startsWith("pds_well_query_")||table.startsWith("curve_window_")||table=="object_revisions"||table=="source_scan_cache"||table=="changes")continue;
+        // Exchange queues and site bindings can change without changing geological data.
+        if(table.startsWith("vdb_exchange_")||table.startsWith("pds_model_")||table.startsWith("pds_well_query_")||table.startsWith("curve_window_")||table=="well_header_field_sources"||table=="object_revisions"||table=="source_scan_cache"||table=="changes")continue;
         for(const auto& event:QStringList{"INSERT","UPDATE","DELETE"}){
             const auto image=[&](const QString& row){
                 const auto id=row+".id",sid=row+".source_id",wid=row+".well_id";const bool removed=event=="DELETE";
                 if(table=="sources")return dirty("'source'",id,id,removed?"1":"0");
+                if(table=="vdb_geo_object")return dirty("'vdb_object'",id,"0",removed?"1":"0");
+                if(table=="vdb_geo_revision")return dirty("'vdb_object'",row+".object_id","0");
+                if(table=="vdb_geo_member"||table=="vdb_geo_property")
+                    return dirty("'vdb_revision'",row+".revision_id","0");
                 if(table=="wells"){
                     QString body=dirty("'well'",id,"0",removed?"1":"0");
                     for(const auto& child:QStringList{"log_sets","tracks","sample_tables","well_objects"})body+=
@@ -74,6 +105,8 @@ bool installTriggers(ProjectStore& store,std::string& error) {
                 if(table=="curves")return touch("curves",id,relationSource("log_sets",row+".set_id"),relationWell("log_sets",row+".set_id"),removed?"1":"0");
                 if(table=="intervals")return touch("tracks",row+".track_id",relationSource("tracks",row+".track_id"),relationWell("tracks",row+".track_id"));
                 if(table=="horizon_points")return touch("horizons",row+".horizon_id",relationSource("horizons",row+".horizon_id"));
+                if(table=="seismic_interpretation_points")return touch("seismic_interpretations",row+".parent_id",relationSource("seismic_interpretations",row+".parent_id"));
+                if(table=="seismic_interpretations")return touch(table,id,sid,"0",removed?"1":"0");
                 if(table=="source_cells")return touch("source_tables",row+".table_id",relationSource("source_tables",row+".table_id"));
                 if(table=="numeric_table_projections"||table=="numeric_table_columns")
                     return touch("source_tables",row+".table_id",relationSource("source_tables",row+".table_id"));
@@ -81,6 +114,13 @@ bool installTriggers(ProjectStore& store,std::string& error) {
                 if(table=="measurements")return dirty("'store'","0","0");
                 if(table=="source_relations")return source(sid)+source(row+".target_source_id");
                 if(table=="issues"||table=="source_coordinate_systems")return source(sid);
+                if(QStringList{"wellbore_owners_log_sets","wellbore_owners_tracks","wellbore_owners_sample_tables","wellbore_owners_well_objects"}.contains(table)){
+                    const auto parent=table.mid(QStringLiteral("wellbore_owners_").size());
+                    return touch(parent,row+".object_id",relationSource(parent,row+".object_id"),wid);
+                }
+                if(table=="well_header_details"||table=="wellbore_identities"||table=="wellbore_external_bindings"||table=="wellbore_depth_context")
+                    return dirty("'well'",wid,"0");
+                if(table=="wellbore_source_bindings"||table=="wellbore_published_members")return dirty("'well'",wid,"0")+source(sid);
                 if(table=="section_points")return dirty("'sections'",row+".section_id","0");
                 if(table=="sections")return dirty("'sections'",id,"0",removed?"1":"0");
                 if(QStringList{"log_sets","tracks","sample_tables","well_objects"}.contains(table))return touch(table,id,sid,wid,removed?"1":"0");
@@ -97,6 +137,7 @@ bool installTriggers(ProjectStore& store,std::string& error) {
                 QStringList changed;
                 for(const auto& column:QStringList{"id","name","field_name","well_type","x","y","crs","unit","total_depth","remark","depth_json"})
                     changed.append("OLD."+column+" IS NOT NEW."+column);
+                if(hasUwi)changed.append("OLD.uwi IS NOT NEW.uwi");
                 condition=" WHEN "+changed.join(" OR ");
             }
             if(table=="ds_meta"){
@@ -133,11 +174,25 @@ bool sourceImage(ProjectStore& store,long long id,QJsonObject& out,bool& deleted
         {"id","path","storedPath","kind","status","message","bytes","sha256","active","options"},card,error))return false;
     deleted=card.empty();out={{"schema",1}};if(deleted){out["deleted"]=true;return true;}auto sourceCard=card.first().toObject();sourceCard["active"]=sourceCard["active"].toInt()!=0;out["source"]=sourceCard;
     QJsonArray wells,objects,volumes,horizons;
-    if(!rows(store,"SELECT DISTINCT w.id,w.name FROM wells w JOIN (SELECT well_id FROM log_sets WHERE source_id=? UNION SELECT well_id FROM tracks WHERE source_id=? UNION SELECT well_id FROM sample_tables WHERE source_id=? UNION SELECT well_id FROM well_objects WHERE source_id=?) a ON a.well_id=w.id ORDER BY w.id",{id,id,id,id},{"id","name"},wells,error))return false;
+    QString memberSql="SELECT well_id FROM log_sets WHERE source_id=? UNION SELECT well_id FROM tracks WHERE source_id=? UNION SELECT well_id FROM sample_tables WHERE source_id=? UNION SELECT well_id FROM well_objects WHERE source_id=?";
+    QVariantList args{id,id,id,id};
+    QSqlQuery installed;
+    if(!raw(store,"SELECT 1 FROM sqlite_master WHERE type='table' AND name='wellbore_published_members'",{},error,&installed))return false;
+    if(installed.next()){memberSql+=" UNION SELECT well_id FROM wellbore_published_members WHERE source_id=?";args<<id;}
+    installed.finish();
+    if(!rows(store,"SELECT w.id,w.name FROM wells w JOIN ("+memberSql+") a ON a.well_id=w.id ORDER BY w.id",args,{"id","name"},wells,error))return false;
     const QString entries="SELECT c.id,l.well_id,l.source_id,l.id,'curves',c.name,c.unit,l.sample_count FROM curves c JOIN log_sets l ON l.id=c.set_id WHERE l.source_id=? UNION ALL SELECT id,well_id,source_id,0,'intervals',name,type,0 FROM tracks WHERE source_id=? UNION ALL SELECT id,well_id,source_id,0,kind,name,'',0 FROM well_objects WHERE source_id=? UNION ALL SELECT id,well_id,source_id,0,'samples',name,'',0 FROM sample_tables WHERE source_id=? UNION ALL SELECT id,0,source_id,0,'tables',name,'',rows FROM source_tables WHERE source_id=? UNION ALL SELECT id,0,source_id,0,'maps',name,type,0 FROM maps WHERE source_id=? ORDER BY 5,1";
     if(!rows(store,entries,{id,id,id,id,id,id},{"id","wellId","sourceId","parentId","kind","name","detail","count"},objects,error)||
        !rows(store,"SELECT id,source_id,name,path,format,amplitude_unit,geometry,sampling FROM volumes WHERE source_id=? ORDER BY id",{id},{"id","sourceId","name","path","format","amplitudeUnit","geometry","sampling"},volumes,error)||
        !rows(store,"SELECT id,source_id,name,volume_id,crs,unit,time_unit,time_type,time_reference FROM horizons WHERE source_id=? ORDER BY id",{id},{"id","sourceId","name","volumeId","crs","unit","timeUnit","timeType","timeReference"},horizons,error))return false;
+    bool interpretations=false;
+    if(!hasSeismicInterpretations(store,interpretations,error))return false;
+    if(interpretations){
+        QJsonArray geometries;
+        if(!rows(store,"SELECT id,kind,dimension,domain,name,point_count FROM seismic_interpretations WHERE source_id=? ORDER BY id",
+            {id},{"id","kind","dimension","domain","name","count"},geometries,error))return false;
+        out["seismicInterpretations"]=geometries;
+    }
     out["wells"]=wells;out["objects"]=objects;out["volumes"]=volumes;out["horizons"]=horizons;return true;
 }
 bool objectImage(ProjectStore& store,const QString& kind,long long id,QJsonObject& out,bool& deleted,std::string& error) {
@@ -145,7 +200,17 @@ bool objectImage(ProjectStore& store,const QString& kind,long long id,QJsonObjec
     if(kind=="source")return sourceImage(store,id,out,deleted,error);
     if(kind=="store"){out["requiresRebuild"]=true;return true;}
     QString sql;QStringList keys;
-    if(kind=="well"){sql="SELECT id,name,field_name,well_type,x,y,crs,unit,total_depth,remark,depth_json FROM wells WHERE id=?";keys={"id","name","fieldName","wellType","x","y","crs","unit","totalDepth","remark","depthJson"};}
+    if(kind=="well"){
+        QSqlQuery version;if(!raw(store,"SELECT 1 FROM ds_meta WHERE key='identified_well_schema' AND value='1'",{},error,&version))return false;
+        const bool identified=version.next();version.finish();
+        sql="SELECT id,name,field_name,well_type,x,y,crs,unit,total_depth,remark,depth_json";
+        keys={"id","name","fieldName","wellType","x","y","crs","unit","totalDepth","remark","depthJson"};
+        if(identified){sql+=",uwi";keys.append("uwi");}
+        QString headColumn;
+        if(!wellHeaderColumn(store,headColumn,error))return false;
+        if(headColumn!="NULL"){sql+=","+headColumn;keys.append("headerDetailsJson");}
+        sql+=" FROM wells WHERE id=?";
+    }
     else if(kind=="curves"){sql="SELECT c.id,c.set_id,l.source_id,l.well_id,c.name,c.unit,l.sample_count,l.depth_json FROM curves c JOIN log_sets l ON l.id=c.set_id WHERE c.id=?";keys={"id","parentId","sourceId","wellId","name","unit","count","depthJson"};}
     else if(kind=="log_sets"){sql="SELECT id,source_id,well_id,name,sample_count,depth_json FROM log_sets WHERE id=?";keys={"id","sourceId","wellId","name","count","depthJson"};}
     else if(kind=="tracks"){sql="SELECT id,source_id,well_id,name,type,depth_json FROM tracks WHERE id=?";keys={"id","sourceId","wellId","name","type","depthJson"};}
@@ -156,6 +221,9 @@ bool objectImage(ProjectStore& store,const QString& kind,long long id,QJsonObjec
     else if(kind=="source_tables"){sql="SELECT id,source_id,name,rows,columns FROM source_tables WHERE id=?";keys={"id","sourceId","name","rows","columns"};}
     else if(kind=="maps"){sql="SELECT id,source_id,name,type,strata,crs,geo_status,geo_file FROM maps WHERE id=?";keys={"id","sourceId","name","type","strata","crs","geoStatus","geoFile"};}
     else if(kind=="sections"){sql="SELECT id,name,volume_id,crs,unit FROM sections WHERE id=?";keys={"id","name","volumeId","crs","unit"};}
+    else if(kind=="seismic_interpretations"){sql="SELECT id,source_id,kind,dimension,domain,name,survey,crs,xy_unit,z_unit,z_reference,point_count FROM seismic_interpretations WHERE id=?";keys={"id","sourceId","interpretationKind","dimension","domain","name","survey","crs","xyUnit","zUnit","zReference","pointCount"};}
+    else if(kind=="vdb_object"){sql="SELECT id,binding,remote_id,current_rev,accepted_remote FROM vdb_geo_object WHERE id=?";keys={"id","binding","resource","currentRevision","acceptedRemote"};}
+    else if(kind=="vdb_revision"){sql="SELECT id,object_id,parent_id,origin,name,bo,bot,crs FROM vdb_geo_revision WHERE id=?";keys={"id","objectId","parentRevision","origin","name","bo","bot","crs"};}
     else {out["requiresRebuild"]=true;return true;}
     QJsonArray values;if(!rows(store,sql,{id},keys,values,error))return false;deleted=values.empty();if(!deleted)out["value"]=values.first();else out["deleted"]=true;
     if(kind=="source_tables"&&!deleted) {
@@ -171,7 +239,7 @@ bool objectImage(ProjectStore& store,const QString& kind,long long id,QJsonObjec
     return true;
 }
 bool activate(const ProjectStore& store,std::string& error) {
-    QSqlQuery version;if(!raw(store,"SELECT value FROM ds_meta WHERE key='model_change_schema'",{},error,&version)||!version.next()||version.value(0).toString()!="1"){error="UnsupportedModelChangeVersion: writes refused";return false;}version.finish();
+    QSqlQuery version;if(!raw(store,"SELECT value FROM ds_meta WHERE key='model_change_schema'",{},error,&version)||!version.next()||!supportedModelChangeVersion(version.value(0).toString())){error="UnsupportedModelChangeVersion: writes refused";return false;}version.finish();
     if(!store.journalWriteActivated){QString id,generation;if(!ownIdentity(store,id,generation,error))return false;
         if(id!=store.journalStoreId||generation!=store.journalGeneration){error="StaleModelGeneration: connection generation changed before the write transaction";return false;}}
     QSqlQuery context;if(!raw(store,"SELECT operation_id FROM pds_model_context WHERE singleton=1",{},error,&context)||!context.next())return false;
@@ -233,7 +301,7 @@ bool ensureModelChangeJournal(ProjectStore& store,std::string& error) {
     // format only after SQLite has granted the write lock, never before waiting.
     QSqlQuery version;
     if(!raw(store,"SELECT value FROM ds_meta WHERE key='model_change_schema'",{},error,&version))return fail();
-    const bool exists=version.next();if(exists&&version.value(0).toString()!="1"){error="UnsupportedModelChangeVersion: writes refused";version.finish();return fail();}version.finish();
+    const bool exists=version.next();if(exists&&!supportedModelChangeVersion(version.value(0).toString())){error="UnsupportedModelChangeVersion: writes refused";version.finish();return fail();}version.finish();
     const QStringList statements{
         "CREATE TABLE IF NOT EXISTS pds_model_state(singleton INTEGER PRIMARY KEY,store_id TEXT NOT NULL,generation TEXT NOT NULL,sequence INTEGER NOT NULL,unmanaged INTEGER NOT NULL) WITHOUT ROWID",
         "CREATE TABLE IF NOT EXISTS pds_model_context(singleton INTEGER PRIMARY KEY,operation_id TEXT) WITHOUT ROWID",
@@ -246,7 +314,7 @@ bool ensureModelChangeJournal(ProjectStore& store,std::string& error) {
     if(!raw(store,"INSERT OR IGNORE INTO pds_model_state VALUES(1,?,?,0,0)",{uuid(),uuid()},error)||!raw(store,"INSERT OR IGNORE INTO pds_model_context VALUES(1,NULL)",{},error))return fail();
     QSqlQuery state;if(!raw(store,"SELECT unmanaged FROM pds_model_state WHERE singleton=1",{},error,&state)||!state.next())return fail();const bool rebuild=state.value(0).toBool();state.finish();
     if(rebuild&&(!raw(store,"DELETE FROM pds_model_items",{},error)||!raw(store,"DELETE FROM pds_model_batches",{},error)||!raw(store,"DELETE FROM pds_model_dirty",{},error)||!raw(store,"UPDATE pds_model_state SET generation=?,sequence=0,unmanaged=0 WHERE singleton=1",{uuid()},error)))return fail();
-    if(!ensureWellQueryIndex(store,rebuild,error)||!ensureWellDataQueryIndex(store,rebuild,error)||!raw(store,"UPDATE pds_model_context SET operation_id=NULL WHERE singleton=1",{},error)||!installTriggers(store,error)||!raw(store,"INSERT OR REPLACE INTO ds_meta VALUES('model_change_schema','1')",{},error)||!raw(store,"COMMIT",{},error))return fail();
+    if(!ensureWellQueryIndex(store,rebuild,error)||!ensureWellDataQueryIndex(store,rebuild,error)||!raw(store,"UPDATE pds_model_context SET operation_id=NULL WHERE singleton=1",{},error)||!installTriggers(store,error)||!raw(store,"INSERT OR IGNORE INTO ds_meta VALUES('model_change_schema','1')",{},error)||!raw(store,"COMMIT",{},error))return fail();
     QSqlQuery cookie;if(!raw(store,"PRAGMA schema_version",{},error,&cookie)||!cookie.next())return false;store.journalSchemaCookie=cookie.value(0).toLongLong();cookie.finish();
     if(!ownIdentity(store,store.journalStoreId,store.journalGeneration,error))return false;
     store.journalFileIdentity=modelDatabaseFileIdentity(QDir(store.root).filePath("data.sqlite"),error);if(store.journalFileIdentity.isEmpty())return false;
@@ -294,7 +362,7 @@ bool executeJournalled(const ProjectStore& store,const QString& sql,const QVaria
 }
 bool readJournalHead(const ProjectStore& store,ModelChangeHead& result,std::string& error) {
     result={};error.clear();QSqlQuery version;if(!raw(store,"SELECT value FROM ds_meta WHERE key='model_change_schema'",{},error,&version))return false;
-    if(!version.next())return true;if(version.value(0).toString()!="1"){error="UnsupportedModelChangeVersion";return false;}version.finish();
+    if(!version.next())return true;if(!supportedModelChangeVersion(version.value(0).toString())){error="UnsupportedModelChangeVersion";return false;}version.finish();
     QSqlQuery state;if(!raw(store,"SELECT store_id,generation,sequence,unmanaged FROM pds_model_state WHERE singleton=1",{},error,&state)||!state.next())return false;
     if(state.value(3).toBool()){error="RebuildRequired: unmanaged model writes invalidate incremental history";return false;}
     result.storeId=s(state.value(0).toString());result.generation=s(state.value(1).toString());result.sequence=state.value(2).toLongLong();result.available=true;return true;

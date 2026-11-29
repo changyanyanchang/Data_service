@@ -1,4 +1,6 @@
 #include "store/project_store.h"
+#include "store/well_identity_store.h"
+#include "store/well_header_store.h"
 #include "store/curve_windows.h"
 #include "planar_coordinates.h"
 #include <QFileInfo>
@@ -35,10 +37,30 @@ bool DataService::saveLogSetDepthInfo(long long id,const DepthInfo& value,std::s
     return st.exec("UPDATE log_sets SET depth_json=? WHERE id=?",{json(updated),id},e)
         &&recordChange(st,"log_set",id,description,e)&&tx.commit(e);
 }
-bool DataService::createWell(const WellInfo& w,long long& id,std::string& e){id=0;QSqlQuery r;if(!impl_->store.exec("SELECT id FROM wells WHERE name=?",{q(w.wellName)},e,&r))return false;if(r.next()){e="同名井已存在";return false;}return impl_->store.ensureWell(w,id,e);}
+bool DataService::createWell(const WellInfo& w,long long& id,std::string& e){
+    id=0;
+    if(!w.uwi.empty())return declareIdentifiedWell(w,w.uwi,id,e);
+    auto& store=impl_->store;
+    Transaction transaction(store,e);if(!transaction.active)return false;
+    QSqlQuery r;if(!store.exec("SELECT id FROM wells WHERE name=?",{q(w.wellName)},e,&r))return false;
+    if(r.next()){e="同名井已存在";return false;}
+    r.finish();
+    long long created=0;
+    if(!store.ensureWell(w,created,e)||!transaction.commit(e))return false;
+    id=created;return true;
+}
 bool DataService::saveWellInfo(long long id,const WellInfo& w,std::string& e){
     auto& st=impl_->store;if(!rowExists(st,"wells",id,e))return false;if(w.wellName.empty()){e="井名不能为空";return false;}
-    if(!st.begin(e))return false;bool ok=st.exec("UPDATE wells SET name=?,field_name=?,well_type=?,x=?,y=?,crs=?,unit=?,total_depth=?,remark=? WHERE id=?",{q(w.wellName),q(w.fieldName),q(w.wellType),number(w.wellheadX),number(w.wellheadY),q(w.coordinateSystem),q(w.coordinateUnit),number(w.totalDrilledDepth),q(w.remark),id},e)&&recordChange(st,"well",id,"修改井基础信息",e)&&st.commit(e);if(!ok)st.rollback();return ok;
+    if(!w.uwi.empty()&&!enableIdentifiedWells(st,e))return false;
+    Transaction transaction(st,e);if(!transaction.active)return false;
+    if(!w.uwi.empty()&&!confirmUwiInTransaction(st,id,w.uwi,e))return false;
+    QSqlQuery collision;
+    if(!st.exec("SELECT 1 FROM wells old JOIN wells other ON old.id<>other.id WHERE old.id=? "
+                "AND old.name<>? AND other.name=? LIMIT 1",{id,q(w.wellName),q(w.wellName)},e,&collision))return false;
+    if(collision.next()){e="同名井已存在";return false;}
+    collision.finish();
+    if(!protectManualWellChanges(st,id,w,e))return false;
+    return st.exec("UPDATE wells SET name=?,field_name=?,well_type=?,x=?,y=?,crs=?,unit=?,total_depth=?,remark=? WHERE id=?",{q(w.wellName),q(w.fieldName),q(w.wellType),number(w.wellheadX),number(w.wellheadY),q(w.coordinateSystem),q(w.coordinateUnit),number(w.totalDrilledDepth),q(w.remark),id},e)&&storeWellHeader(st,id,w.headerDetails,false,e)&&recordChange(st,"well",id,"修改井基础信息",e)&&transaction.commit(e);
 }
 bool DataService::saveInterval(long long track,IntervalRecord& record,std::string& e){
     auto& st=impl_->store;auto& v=record.value;if(!rowExists(st,"tracks",track,e))return false;if(v.intervalName.empty()){e="层段名称不能为空";return false;}if(std::isfinite(v.topDepth)&&std::isfinite(v.bottomDepth)&&v.topDepth>v.bottomDepth){e="顶深不能大于底深";return false;}for(int flag:{v.topUnconformity,v.bottomUnconformity,v.bottomNotPenetrated})if(flag<-1||flag>1){e="状态须为-1、0、1";return false;}

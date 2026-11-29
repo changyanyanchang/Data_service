@@ -1,6 +1,7 @@
 // 层：数据（文件解析）；不依赖数据库或界面。
 #include "paleo_data/parser.h"
 #include "adapters/segy_reader.h"
+#include "parsers/vdb_binary_readers.h"
 #include <QFile>
 #include <QFileInfo>
 #include <QImageReader>
@@ -57,6 +58,13 @@ ParsedFile segy(const std::string& path, const ParseOptions& options, const Canc
     out.message="segyio已读取文件信息与有界网格检查；原始地震体仅保留外部路径，按需读取振幅";
     return out;
 }
+}
+
+ParsedFile detail::parseVdbSegy(const std::string& path, const CancelCheck& cancelled) {
+    auto result=segy(path, {}, cancelled);
+    // The asset path is content-addressed. The host supplies the resource name.
+    for(auto& volume:result.volumes)volume.volumeName.clear();
+    return result;
 }
 
 ParsedFile parseFile(const std::string& path, const ParseOptions& options, const CancelCheck& cancelled) {

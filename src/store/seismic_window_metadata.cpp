@@ -58,7 +58,7 @@ bool seismicWindowDescriptor(const ProjectStore& store, std::int64_t volumeId, S
     if (!metadataBudgetAvailable(store, error, "SeismicWindowMetadata")) return false;
     // Both schema and identity fields are bounded before Qt materializes TEXT.
     QSqlQuery schema;
-    if (!store.exec("SELECT typeof(value)='text' AND octet_length(value)=1 AND value='1' FROM ds_meta WHERE key='model_change_schema'",
+    if (!store.exec("SELECT typeof(value)='text' AND octet_length(value)=1 AND value IN ('1','2') FROM ds_meta WHERE key='model_change_schema'",
         {}, error, &schema) || !schema.next() || !schema.value(0).toBool()) {
         error = "SeismicWindowReadCutUnavailable"; return false;
     }

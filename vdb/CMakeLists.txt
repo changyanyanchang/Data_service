@@ -1,0 +1,96 @@
+paleo_find_base_qt(Network)
+
+add_library(vdb_exchange STATIC
+  transport.cpp exchange.cpp files.cpp peer_trust.cpp sync.cpp sync_send.cpp
+  workstation/ipc.cpp workstation/client.cpp workstation/catalog.cpp
+  workstation/project_client.cpp workstation/project_codec.cpp)
+add_library(Paleo::vdb_exchange ALIAS vdb_exchange)
+set_target_properties(vdb_exchange PROPERTIES AUTOMOC OFF)
+target_compile_features(vdb_exchange PUBLIC cxx_std_20)
+target_include_directories(vdb_exchange PUBLIC
+  "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/../include>" "$<INSTALL_INTERFACE:include>"
+  PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src")
+target_link_libraries(vdb_exchange PUBLIC paleo_data_service PRIVATE Qt6::Core Qt6::Network Qt6::Sql)
+if(WIN32)
+  target_link_libraries(vdb_exchange PRIVATE crypt32 advapi32)
+endif()
+if(MSVC)
+  target_compile_options(vdb_exchange PRIVATE /W4)
+endif()
+
+function(paleo_add_vdb_agent target)
+  add_executable(${target} workstation/agent.cpp workstation/probe.cpp
+    workstation/project_commands.cpp workstation/subscriptions.cpp)
+  target_link_libraries(${target} PRIVATE vdb_exchange paleo_data_service Qt6::Core Qt6::Network)
+  set_target_properties(${target} PROPERTIES AUTOMOC OFF RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+endfunction()
+
+paleo_add_vdb_agent(paleo_vdb_agent)
+set(_vdb_window_sources ../demo/vdb/window.cpp ../demo/vdb/project_panel.cpp)
+if(TARGET paleo_data_demo)
+  target_sources(paleo_data_demo PRIVATE ${_vdb_window_sources})
+  target_link_libraries(paleo_data_demo PRIVATE vdb_exchange)
+  target_compile_definitions(paleo_data_demo PRIVATE PDS_ENABLE_VDB_WINDOW)
+  add_dependencies(paleo_data_demo paleo_vdb_agent)
+endif()
+
+if(PDS_BUILD_TESTS)
+  function(paleo_add_vdb_test_binary target source)
+    add_executable(${target} ${source})
+    target_link_libraries(${target} PRIVATE vdb_exchange paleo_data_service Qt6::Core Qt6::Network Qt6::Sql)
+    set_target_properties(${target} PROPERTIES AUTOMOC OFF RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  endfunction()
+
+  paleo_add_vdb_test_binary(vdb_send_tests send_tests.cpp)
+  add_test(NAME vdb_send_contract COMMAND vdb_send_tests)
+  paleo_add_vdb_test_binary(vdb_receive_tests sync_receive_tests.cpp)
+  add_test(NAME vdb_receive_contract COMMAND vdb_receive_tests)
+  paleo_add_vdb_test_binary(vdb_transport_tests transport_tests.cpp)
+  add_test(NAME vdb_transport_contract COMMAND vdb_transport_tests)
+  paleo_add_vdb_test_binary(vdb_tls_tests tls_tests.cpp)
+  find_program(PDS_VDB_TEST_OPENSSL openssl)
+  if(PDS_VDB_TEST_OPENSSL)
+    add_test(NAME vdb_tls_contract COMMAND vdb_tls_tests "${PDS_VDB_TEST_OPENSSL}")
+  else()
+    add_test(NAME vdb_tls_contract COMMAND vdb_tls_tests)
+  endif()
+  set_tests_properties(vdb_tls_contract PROPERTIES SKIP_RETURN_CODE 77)
+
+  paleo_add_vdb_test_binary(vdb_workstation_tests workstation/ipc_tests.cpp)
+  add_dependencies(vdb_workstation_tests paleo_vdb_agent)
+  add_test(NAME vdb_workstation_contract COMMAND vdb_workstation_tests)
+  paleo_add_vdb_test_binary(vdb_large_file_tests large_file_tests.cpp)
+  option(PDS_VDB_ENABLE_SCALE_TESTS "Run the full 4 GiB VDB transfer" OFF)
+  if(PDS_VDB_ENABLE_SCALE_TESTS)
+    add_test(NAME vdb_large_file_contract COMMAND vdb_large_file_tests)
+    set_tests_properties(vdb_large_file_contract PROPERTIES LABELS "large" TIMEOUT 900 SKIP_RETURN_CODE 77)
+  endif()
+
+  paleo_add_vdb_agent(paleo_vdb_local_agent)
+  target_compile_definitions(paleo_vdb_local_agent PRIVATE PDS_LOCAL_VDB_SIMULATOR)
+  add_executable(paleo_vdb_local_window WIN32 ../demo/vdb/local_main.cpp ${_vdb_window_sources})
+  target_link_libraries(paleo_vdb_local_window PRIVATE vdb_exchange paleo_data_service Qt6::Core Qt6::Widgets)
+  target_include_directories(paleo_vdb_local_window PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  set_target_properties(paleo_vdb_local_window PROPERTIES AUTOMOC OFF RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  add_dependencies(paleo_vdb_local_window paleo_vdb_local_agent)
+
+  paleo_add_vdb_test_binary(vdb_simulator_e2e simulator_e2e.cpp)
+  add_dependencies(vdb_simulator_e2e paleo_vdb_local_agent)
+  find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+  set(_vdb_simulator_tests "${CMAKE_CURRENT_SOURCE_DIR}/../tests/vdb_simulator")
+  add_test(NAME vdb_simulator_e2e_contract COMMAND "${Python3_EXECUTABLE}" -B
+    "${_vdb_simulator_tests}/acceptance.py" --driver "$<TARGET_FILE:vdb_simulator_e2e>"
+    --agent "$<TARGET_FILE:paleo_vdb_local_agent>" --helper-port 0 --port 0)
+  set_tests_properties(vdb_simulator_e2e_contract PROPERTIES TIMEOUT 420)
+  add_test(NAME vdb_simulator_wire_contract COMMAND "${Python3_EXECUTABLE}" -B
+    "${_vdb_simulator_tests}/test_protocol.py")
+  add_test(NAME vdb_simulator_fixtures COMMAND "${Python3_EXECUTABLE}" -B
+    "${_vdb_simulator_tests}/check_fixtures.py" "$<TARGET_FILE:vdb_codec_tests>")
+endif()
+
+if(PDS_INSTALL)
+  install(TARGETS paleo_vdb_agent RUNTIME DESTINATION bin)
+  install(TARGETS vdb_exchange EXPORT PaleoDataServiceVdbTargets ARCHIVE DESTINATION lib)
+  install(EXPORT PaleoDataServiceVdbTargets NAMESPACE Paleo:: DESTINATION lib/cmake/PaleoDataService)
+  install(DIRECTORY ../examples/vdb_workstation/ DESTINATION share/PaleoDataService/examples/vdb_workstation)
+endif()

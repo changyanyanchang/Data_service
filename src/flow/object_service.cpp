@@ -39,6 +39,21 @@ bool DataService::readCorePhotoTrack(long long id,CorePhotoTrack& result,std::st
         p.topDepth=jnumber(o["top"]);p.bottomDepth=jnumber(o["bottom"]);p.description=s(o["description"].toString());result.photos.push_back(std::move(p));}
     return true;
 }
+bool DataService::readFaciesEvidence(long long id,FaciesEvidence& result,std::string& e)const{
+    result={};e.clear();QSqlQuery row;
+    if(!impl_->store.exec("SELECT payload FROM well_objects WHERE id=? AND kind='facies_evidence'",{id},e,&row))return false;
+    if(!row.next()){e="Unknown facies evidence";return false;}
+    const auto data=object(row.value(0).toString());
+    result={jnumber(data["topMD"]),jnumber(data["bottomMD"]),s(data["type"].toString()),
+        s(data["code"].toString()),s(data["description"].toString()),s(data["logFaciesTag"].toString())};
+    result.interpretationMethod=s(data["method"].toString());
+    result.localAssessment=s(data["assessment"].toString());
+    for(const auto& hash:data["inputs"].toArray())result.inputSha256.push_back(s(hash.toString()));
+    if(!std::isfinite(result.topMeasuredDepth) || !std::isfinite(result.bottomMeasuredDepth)){
+        result={};e="Corrupt facies evidence";return false;
+    }
+    return true;
+}
 bool DataService::readAttachment(long long id,Attachment& result,std::string& e)const{
     result={};QSqlQuery r;if(!impl_->store.exec("SELECT name,payload FROM well_objects WHERE id=? AND kind='attachments'",{id},e,&r))return false;
     if(!r.next()){e="附件不存在";return false;}result.attachmentName=s(r.value(0).toString());auto o=object(r.value(1).toString());
@@ -95,14 +110,21 @@ bool DataService::readTimeDepth(long long id,TimeDepthTable& t,std::string& e)co
     t.coordinateSystem=s(o["coordinateSystem"].toString());t.coordinateUnit=s(o["coordinateUnit"].toString());
     t.sourceSheet=s(o["sourceSheet"].toString());t.sourceFile=s(impl_->store.absolutePath(r.value(2).toString()));
     // Older persisted two-column tables have no XYZ keys; jnumber leaves them Missing.
-    for(auto item:o["points"].toArray()){auto p=item.toObject();t.depthTimePairs.push_back({jnumber(p["depth"]),jnumber(p["time"]),jnumber(p["x"]),jnumber(p["y"]),jnumber(p["z"])});}
+    for(auto item:o["points"].toArray()){auto p=item.toObject();t.depthTimePairs.push_back({jnumber(p["depth"]),jnumber(p["time"]),jnumber(p["x"]),jnumber(p["y"]),jnumber(p["z"]),jnumber(p["verticalDepth"])});}
     // 已确认 negated 口径：读取按标准域交付（基准面以下时间为正）；数据库
     // 原值不动（确认只写元数据，save_parsed 落库路径也永不套用本约定）。
     if(t.timeSign=="negated")for(auto& p:t.depthTimePairs)if(std::isfinite(p.timeValue))p.timeValue=-p.timeValue;
     return true;
 }
 bool DataService::readTrajectory(long long id,TrajectorySurvey& t,std::string& e)const{
-    t={};QSqlQuery r;if(!impl_->store.exec("SELECT name,payload FROM well_objects WHERE id=? AND kind='trajectories'",{id},e,&r))return false;if(!r.next()){e="测斜资料不存在";return false;}t.surveyName=s(r.value(0).toString());auto o=object(r.value(1).toString());t.azimuthReference=s(o["azimuthReference"].toString());for(auto item:o["points"].toArray()){auto p=item.toObject();t.surveyPoints.push_back({jnumber(p["md"]),jnumber(p["inclination"]),jnumber(p["azimuth"])});}return true;
+    t={};QSqlQuery r;if(!impl_->store.exec("SELECT name,payload FROM well_objects WHERE id=? AND kind='trajectories'",{id},e,&r))return false;if(!r.next()){e="测斜资料不存在";return false;}t.surveyName=s(r.value(0).toString());auto o=object(r.value(1).toString());t.azimuthReference=s(o["azimuthReference"].toString());
+    for(auto item:o["points"].toArray()){
+        const auto p=item.toObject();
+        t.surveyPoints.push_back({jnumber(p["md"]),jnumber(p["inclination"]),jnumber(p["azimuth"]),
+            jnumber(p["verticalDepth"]),jnumber(p["eastOffset"]),jnumber(p["northOffset"]),
+            jnumber(p["projectedX"]),jnumber(p["projectedY"]),jnumber(p["elevation"]),s(p["horizontalBranch"].toString())});
+    }
+    return true;
 }
 bool DataService::assignTimeDepthWell(long long id,long long wellId,std::string& e){
     TimeDepthTable table;if(!readTimeDepth(id,table,e))return false;if(wellId<0){e="井编号无效";return false;}if(wellId){WellInfo w;if(!readWellInfo(wellId,w,e))return false;}

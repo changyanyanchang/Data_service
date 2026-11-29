@@ -32,7 +32,7 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'include') -Destination $package
 & $CMake --install $BuildDirectory --config $Configuration --prefix (Join-Path $packageRoot 'sdk')
 if($LASTEXITCODE -ne 0){throw 'SDK installation failed'}
 $sourceDirectory=Join-Path $packageRoot 'source';New-Item -ItemType Directory -Path $sourceDirectory | Out-Null
-foreach($folder in @('include','src','demo','tests','tools','vendor','cmake','examples','packaging')){
+foreach($folder in @('include','src','demo','tests','tools','vendor','cmake','examples','packaging','vdb')){
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $folder) -Destination $sourceDirectory -Recurse
 }
 foreach($file in @('CMakeLists.txt','README.md','AGENTS.md','build.ps1','build-examples.ps1','package.ps1','package-portable.ps1')){
@@ -42,8 +42,10 @@ New-Item -ItemType Directory -Path (Join-Path $sourceDirectory 'docs') | Out-Nul
 Get-ChildItem -LiteralPath (Join-Path $packageRoot 'docs') -File | ForEach-Object {Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $sourceDirectory 'docs')}
 $freexl=Join-Path $appDirectory 'paleo_freexl.dll'
 if(-not (Test-Path -LiteralPath $freexl)){ $freexl=Join-Path $appDirectory 'freexl.dll' }
+$versionLine=Select-String -LiteralPath (Join-Path $BuildDirectory 'CMakeCache.txt') -Pattern '^CMAKE_PROJECT_VERSION:STATIC=(.+)$'
+if(-not $versionLine){throw 'The SDK build has no project version.'}
 $manifest=[ordered]@{
-    name=$PackageName;version='0.1.0';architecture='Windows x64';packagedAt=(Get-Date).ToString('o')
+    name=$PackageName;version=$versionLine.Matches[0].Groups[1].Value;architecture='Windows x64';packagedAt=(Get-Date).ToString('o')
     seismicEngine='equinor/segyio v2.0.0-alpha.1 with documented local patches'
     seismicSourcePolicy='External read-only; never copy amplitude volumes'
     entry='启动程序.cmd';syntheticEntry='打开合成示例.cmd';checkEntry='运行自检.cmd'
@@ -53,6 +55,15 @@ $manifest=[ordered]@{
     executableSha256=(Get-FileHash -LiteralPath (Join-Path $appDirectory 'paleo_data_demo.exe') -Algorithm SHA256).Hash
     freexlSha256=(Get-FileHash -LiteralPath $freexl -Algorithm SHA256).Hash
 }
-$manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $packageRoot 'package-info.json') -Encoding utf8
+$vdbManifest=Join-Path $appDirectory 'vdb-component.json'
+if(Test-Path -LiteralPath $vdbManifest){
+    $manifest.vdb=Get-Content -LiteralPath $vdbManifest -Raw -Encoding utf8 | ConvertFrom-Json
+    $manifest.vdb | Add-Member -NotePropertyName sdkLibrarySha256 -NotePropertyValue (Get-FileHash -LiteralPath (Join-Path $packageRoot 'sdk/lib/vdb_exchange.lib') -Algorithm SHA256).Hash
+    foreach($document in @('vdb-integration-plan.md','vdb-exchange-contract.md','workstation-embedding.md')){
+        Copy-Item -LiteralPath (Join-Path $appDirectory ('docs/'+$document)) -Destination (Join-Path $packageRoot 'docs')
+        Copy-Item -LiteralPath (Join-Path $appDirectory ('docs/'+$document)) -Destination (Join-Path $sourceDirectory 'docs')
+    }
+}
+$manifest | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $packageRoot 'package-info.json') -Encoding utf8
 Write-Output "Portable folder prepared: $packageRoot"
 Write-Output 'Run the included self-check before creating a delivery ZIP. This script does not add datasets.'

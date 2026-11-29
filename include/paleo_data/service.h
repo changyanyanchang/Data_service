@@ -11,12 +11,14 @@
 #include "model_changes.h"
 #include "curve_window.h"
 #include "metadata_read.h"
+#include "wellbore_identity.h"
 #include "numeric_table.h"
 #include "seismic_window.h"
 #include <memory>
 #include <cstdint>
 
 namespace paleo::data {
+namespace vdb { class WorkstationSync; }
 // 一口井的资料概况。这里只统计当前工区已经入库的资料。
 // curves == 0 不代表这口井没有任何资料，它可能只有时深关系或井位坐标。
 struct WellSummary {
@@ -304,6 +306,36 @@ public:
     bool readWellInfo(long long wellId, WellInfo& result, std::string& error, bool inheritProjectCoordinates=true) const;
     // Basic fields only: one query, no per-well counts or payload decoding.
     bool listWellInfos(std::vector<WellInfoRecord>& result, std::string& error) const;
+    // Registers a stable caller-supplied bore key and its optional confirmed
+    // bindings atomically. Repeating the same declaration is a no-op; a
+    // conflicting binding/name fails without changing either side.
+    bool registerWellbore(const WellboreDeclaration& declaration, std::string& error);
+    bool listWellbores(long long wellId, const std::string& afterKey, int limit,
+                       WellborePage& result, std::string& error) const;
+    // A successful lookup without a binding returns an empty optional.
+    bool findWellbore(const ExternalWellboreKey& key, std::optional<WellboreRef>& result, std::string& error) const;
+    bool findWellbore(const SourceWellboreKey& key, std::optional<WellboreRef>& result, std::string& error) const;
+    // Only objects explicitly published on this bore. Legacy unassigned objects
+    // remain available through the existing well-wide queries.
+    // Returns the confirmed per-bore depth context. Missing components stay empty.
+    bool readWellboreDepthInfo(const WellboreRef& bore, DepthInfo& result, double& drilledDepth, std::string& error) const;
+    bool listWellboreObjects(const WellboreRef& bore, WellboreObjectKind kind, long long afterId,
+                             int limit, std::vector<WellboreObjectRef>& result, std::string& error) const;
+    // This overload preserves the strong file validation of importPreparedFile.
+    bool importBoundPreparedFile(const std::string& readablePath, const std::string& identityPath,
+                                 const std::string& storedReference, const std::string& expectedSha256,
+                                 const ParsedFile& model, const std::vector<WellboreRef>& owners,
+                                 long long& sourceId, std::string& error, const CancelCheck& cancelled = {});
+    // Declare a new stable well by confirmed UWI. Name collisions are allowed
+    // only here; existing unidentified wells are associated by an explicit ID.
+    bool declareIdentifiedWell(const WellInfo& info, const std::string& uwi, long long& wellId,
+                               std::string& error);
+    bool confirmWellUwi(long long wellId, const std::string& uwi, std::string& error);
+    bool findWellByUwi(const std::string& uwi, std::optional<long long>& wellId, std::string& error) const;
+    bool listSourceSeismicInterpretations(long long sourceId, long long afterId, int limit,
+        std::vector<SeismicInterpretationInfo>& result, std::string& error) const;
+    bool readSeismicInterpretationPoints(long long id, long long offset, int limit,
+        std::vector<SeismicInterpretationPoint>& result, std::string& error) const;
     // Indexed metadata only. Missing rows are not I/O errors. id>0 selects id;
     // otherwise name is exact (the same fallback used by catalog projections).
     // Only id/name/TD are read; a name beyond 4096 UTF-8 bytes rejects, never clips.
@@ -455,6 +487,7 @@ public:
                                    const std::string& timeReference, bool negateTimes,
                                    long long volumeId, std::string& error);
     bool readTrajectory(long long id, TrajectorySurvey& result, std::string& error) const;
+    bool readFaciesEvidence(long long id, FaciesEvidence& result, std::string& error) const;
     // 每个图道返回照片数组，路径已解析为可访问的完整路径；深度未知时为 Missing。
     bool readCorePhotoTrack(long long id, CorePhotoTrack& result, std::string& error) const;
     bool readAttachment(long long id, Attachment& result, std::string& error) const;
@@ -547,6 +580,12 @@ public:
     bool extractSection(const SeismicSection& section, const SectionReadOptions& options, SeismicSectionResult& result, std::string& error, const CancelCheck& cancelled={});
     bool readTimeSlice(long long volumeId, double time, const TimeSliceReadOptions& options, SeismicTimeSliceResult& result, std::string& error, const CancelCheck& cancelled={}, const TimeSliceTileCallback& tileReady={});
     bool backupDatabase(const std::string& destination, std::string& error) const;
+    // Versioned VDB recovery bundle: snapshot and all referenced VDB originals/frozen files.
+    // Both operations publish atomically to a new directory. Ordinary external native
+    // files remain governed by the host's existing backup policy.
+    bool backupVdbProject(const std::string& newBundle,std::string& error,const CancelCheck& cancelled={}) const;
+    static bool restoreVdbProject(const std::string& bundle,const std::string& newProject,
+                                  std::string& error,const CancelCheck& cancelled={});
     // Missing project policy reads as an empty/default value. Saving changes
     // business rules and their audit record, never raw metadata or sample arrays.
     bool readCorrelationProjectConventions(CorrelationProjectConventions& result, std::string& error) const;
@@ -634,6 +673,9 @@ public:
 private:
     // Internal state is thread-affine; change pages contain metadata only.
     struct Impl;
+    friend class VdbProject;
+    friend class VdbJobs;
+    friend class vdb::WorkstationSync;
     std::unique_ptr<Impl> impl_;
 };
 }

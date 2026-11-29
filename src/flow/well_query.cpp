@@ -8,11 +8,13 @@ bool DataService::readWellQueryValue(long long id,const std::string& name,WellQu
     if(id<=0&&name.size()>4096){error="InvalidWellQueryBudget";return false;}
     const auto predicate=id>0?QStringLiteral("id=?"):QStringLiteral("name=?");
     // Numeric metadata only. Never fetch remarks, curve lists or other payloads.
-    if(!impl_->store.exec("SELECT id,CASE WHEN length(CAST(name AS BLOB))<=4096 THEN name END,total_depth FROM wells WHERE "+predicate,
+    if(!impl_->store.exec("SELECT id,CASE WHEN length(CAST(name AS BLOB))<=4096 THEN name END,total_depth FROM wells WHERE "+predicate+" LIMIT 2",
                          {id>0?QVariant(id):QVariant(q(name))},error,&r))return false;
     if(!r.next())return true;
     if(r.value(1).isNull()){error="WellQueryValueBudgetExceeded";return false;}
-    found=true;out.id=r.value(0).toLongLong();out.name=s(r.value(1).toString());out.totalDepth=value(r.value(2));return true;
+    const WellQueryValue selected{r.value(0).toLongLong(),s(r.value(1).toString()),value(r.value(2))};
+    if(id<=0 && r.next()){error="AmbiguousWellName: select well by confirmed identity";return false;}
+    found=true;out=selected;return true;
 }
 bool DataService::findWellIdsByQueryName(const std::string& name,long long afterId,int limit,
                                       std::vector<long long>& out,bool& more,std::string& error)const {

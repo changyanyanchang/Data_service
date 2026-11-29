@@ -8,7 +8,8 @@ param(
     [string]$CMake='cmake',
     [string]$Generator='Ninja',
     [string]$Ninja='',
-    [switch]$SkipFreeXL
+    [switch]$SkipFreeXL,
+    [switch]$Vdb
 )
 $ErrorActionPreference='Stop'
 # Run in a compiler developer shell, or provide a setup .bat file explicitly.
@@ -26,6 +27,9 @@ if($DependencyRoot){$prefix+=$DependencyRoot;$env:PATH="$(Join-Path $DependencyR
  $configureArguments=@('-S',$PSScriptRoot,'-B',$BuildDirectory,'-G',$Generator,"-DCMAKE_BUILD_TYPE=$Configuration")
 if($prefix.Count){$configureArguments+="-DCMAKE_PREFIX_PATH=$($prefix -join ';')"}
 if($Ninja){$configureArguments+="-DCMAKE_MAKE_PROGRAM=$Ninja"}
+if($PSBoundParameters.ContainsKey('Vdb')){
+    $configureArguments+=("-DPDS_BUILD_VDB="+$(if($Vdb){'ON'}else{'OFF'}))
+}
 if($DependencyRoot){
     $configureArguments+="-DZLIB_ROOT=$DependencyRoot"
     $zlibLibrary=Join-Path $DependencyRoot 'lib/zlib.lib'
