@@ -162,6 +162,13 @@ if(PDS_BUILD_TESTS)
       endforeach()
     endif()
     if(PDS_VDB_TEST_OPENSSL)
+      if(EXISTS "${_vdb_simulator_tests}/web_roundtrip.py")
+        add_test(NAME vdb_web_management_roundtrip COMMAND "${Python3_EXECUTABLE}" -B
+          "${_vdb_simulator_tests}/web_roundtrip.py"
+          --driver "$<TARGET_FILE:vdb_site_sample_tests>" --agent "$<TARGET_FILE:paleo_vdb_local_agent>")
+        set_tests_properties(vdb_web_management_roundtrip PROPERTIES TIMEOUT 360
+          ENVIRONMENT "PALEO_VDB_SIM_OPENSSL=${PDS_VDB_TEST_OPENSSL}")
+      endif()
       if(PDS_INSTALL AND PDS_INSTALL_VDB_SIMULATOR AND TARGET paleo_data_demo)
         add_test(NAME vdb_installed_exchange_contract COMMAND "${Python3_EXECUTABLE}" -B
           "${CMAKE_CURRENT_SOURCE_DIR}/../tests/vdb_installed_exchange.py" --cmake "${CMAKE_COMMAND}"

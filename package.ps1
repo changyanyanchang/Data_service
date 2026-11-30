@@ -159,7 +159,7 @@ if($vdbEnabled){
         $runtimeOutput=Join-Path $OutputDirectory 'vdb-simulator'
         New-Item -ItemType Directory -Path $runtimeOutput | Out-Null
         foreach($name in $localFiles){
-            if($name -notmatch '^[a-zA-Z0-9_-]+\.(py|json)$'){throw "Unexpected simulator runtime member: $name"}
+            if($name -cnotmatch '^([a-zA-Z0-9_-]+\.(py|json)|admin\.(html|css|js))$'){throw "Unexpected simulator runtime member: $name"}
             Copy-Item -LiteralPath (Join-Path $runtimeSource $name) -Destination $runtimeOutput
             $manifest.sha256["vdb-simulator/$name"]=(Get-FileHash -LiteralPath (Join-Path $runtimeOutput $name) -Algorithm SHA256).Hash
         }

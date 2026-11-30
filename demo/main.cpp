@@ -27,6 +27,9 @@ int main(int argc,char** argv){
     QCoreApplication::setOrganizationName("PaleoDataPrototype");
     QCommandLineParser parser;parser.setApplicationDescription(QStringLiteral("多源数据服务平台 · 独立原型演示"));parser.addHelpOption();
     parser.addOption({"project",QStringLiteral("打开现有工区目录"),"directory"});
+#ifdef PDS_ENABLE_LOCAL_VDB_WINDOW
+    parser.addOption({"local-vdb-state",QStringLiteral("连接指定状态目录的本地 VDB 模拟平台"),"directory"});
+#endif
     parser.addOption({"view",QStringLiteral("初始资料分类：curves / intervals / maps / sections 等"),"kind"});
     parser.addOption({"tab",QStringLiteral("初始页面：data / curve / image / sources / issues"),"name"});
     parser.addOption({"smoke-ui",QStringLiteral("显示后保存截图并退出（用于界面验证）"),"png"});
@@ -52,8 +55,10 @@ int main(int argc,char** argv){
     parser.addOption({"tutorial-case",QStringLiteral("打开使用案例：0入门 / 1目录 / 2到9对应案例01到08"),"index"});
     parser.process(app);
 #ifdef PDS_ENABLE_LOCAL_VDB_WINDOW
+    const QString localState=parser.isSet("local-vdb-state")
+            ? QDir(parser.value("local-vdb-state")).absolutePath() : QString{};
     MainWindow window(nullptr,[](QWidget* parent,const QString& project){return showVdbWorkstation(parent,project);},
-                      [](QWidget* parent,const QString& project){return openInstalledLocalVdb(parent,project);});
+                      [localState](QWidget* parent,const QString& project){return openInstalledLocalVdb(parent,project,localState);});
 #elif defined(PDS_ENABLE_VDB_WINDOW)
     MainWindow window(nullptr,[](QWidget* parent,const QString& project){return showVdbWorkstation(parent,project);});
 #else

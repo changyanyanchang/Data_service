@@ -4,6 +4,7 @@
 #include <QCryptographicHash>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -11,7 +12,9 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QProcess>
+#include <QPushButton>
 #include <QStandardPaths>
+#include <QUrl>
 #include <QVBoxLayout>
 #ifdef Q_OS_WIN
 #define NOMINMAX
@@ -84,6 +87,49 @@ QString python(QStringList& args){
     }
     return {};
 }
+
+void addWebManager(QDialog* dialog,QVBoxLayout* layout,const QString& interpreter,
+                   QStringList args,const QString& instance){
+    args[args.indexOf("--session-only")]="--web-admin";
+    auto* button=new QPushButton(QStringLiteral("在浏览器中打开 VDB 管理界面"),dialog);
+    button->setObjectName("vdbOpenWebManager");
+    layout->addWidget(button);
+    QObject::connect(button,&QPushButton::clicked,dialog,[=]{
+        button->setEnabled(false);
+        auto* launcher=new QProcess(QCoreApplication::instance());
+#ifdef Q_OS_WIN
+        launcher->setCreateProcessArgumentsModifier([](QProcess::CreateProcessArguments* p){p->flags|=CREATE_NO_WINDOW;});
+#endif
+        QObject::connect(launcher,&QProcess::errorOccurred,button,[button](QProcess::ProcessError error){
+            if(error==QProcess::FailedToStart){
+                button->setText(QStringLiteral("无法启动本地管理界面，点击重试"));
+                button->setEnabled(true);
+            }
+        });
+        QObject::connect(launcher,&QProcess::errorOccurred,launcher,[launcher](QProcess::ProcessError error){
+            if(error==QProcess::FailedToStart)launcher->deleteLater();
+        });
+        QObject::connect(launcher,&QProcess::finished,button,[=](int code,QProcess::ExitStatus status){
+            button->setEnabled(true);
+            const auto reply=QJsonDocument::fromJson(launcher->readAllStandardOutput()).object();
+            const QUrl url(reply.value("adminUrl").toString());
+            if(code==0 && status==QProcess::NormalExit && reply.value("instanceId").toString()==instance &&
+               url.port()>=1024 && url.port()<=65535 &&
+               url.toString()==QStringLiteral("http://127.0.0.1:%1/").arg(url.port())){
+                if(QDesktopServices::openUrl(url)){
+                    button->setText(QStringLiteral("在浏览器中打开 VDB 管理界面"));
+                }else{
+                    button->setText(QStringLiteral("请在浏览器中打开 %1").arg(url.toString()));
+                }
+            }else{
+                button->setText(QStringLiteral("管理界面启动失败，点击重试"));
+                button->setToolTip(QString::fromUtf8(launcher->readAllStandardError().right(2048)));
+            }
+        });
+        QObject::connect(launcher,&QProcess::finished,launcher,&QObject::deleteLater);
+        launcher->start(interpreter,args);
+    });
+}
 }
 
 QDialog* openInstalledLocalVdb(QWidget* parent,const QString& project,const QString& stateDirectory){
@@ -130,11 +176,14 @@ QDialog* openInstalledLocalVdb(QWidget* parent,const QString& project,const QStr
             return;
         }
         try{
-            auto options=sessionOptions(process->readAllStandardOutput(),state,project,bin);
+            const auto receipt=process->readAllStandardOutput();
+            auto options=sessionOptions(receipt,state,project,bin);
             auto* panel=createVdbWorkstation(dialog,project,std::move(options));
             panel->setWindowFlags(Qt::Widget);
             panel->setAttribute(Qt::WA_DeleteOnClose,false);
             message->hide();buttons->hide();layout->setContentsMargins(0,0,0,0);
+            if(QFileInfo(bin.filePath("vdb-simulator/web_manager.py")).isFile())
+                addWebManager(dialog,layout,interpreter,args,QJsonDocument::fromJson(receipt).object().value("instanceId").toString());
             layout->addWidget(panel);
             QObject::connect(panel,&QDialog::finished,dialog,&QDialog::done);
             dialog->resize(850,720);panel->show();
