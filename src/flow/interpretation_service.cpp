@@ -1,5 +1,6 @@
 #include "paleo_data/service.h"
 #include "store/interpretation_store.h"
+#include "store/result_dependencies.h"
 #include <QJsonDocument>
 #include <algorithm>
 #include <cmath>
@@ -26,6 +27,30 @@ bool belongs(DataService& service,const std::string& kind,long long id,long long
     if(it==entries.end()){error="选中的"+kind+"资料不存在或不属于该井";return false;}found=*it;return true;
 }
 QJsonObject ref(const DataEntry& entry){return {{"kind",q(entry.kind)},{"id",QString::number(entry.id)},{"wellId",QString::number(entry.wellId)},{"sourceId",QString::number(entry.sourceId)},{"parentId",QString::number(entry.parentId)}};}
+void addWellInputs(const CorrelationWellInput& well,std::vector<ResultVersionRef>& inputs){
+    auto add=[&](const char* kind,long long id){
+        if(id>0)inputs.push_back({kind,std::to_string(id),{}});
+    };
+    add("well",well.wellId);
+    add("curve",well.curveId);
+    add("time-depth",well.timeDepthId);
+    add("trajectory",well.trajectoryId);
+    add("interval-track",well.intervalTrackId);
+    add("interval-track",well.formationTrackId);
+    add("interval-track",well.manualLevel3TrackId);
+    // Capture writes the source IDs alongside each selected native object.
+    // Older or externally supplied snapshots can lack these optional IDs.
+    const auto refs=QJsonDocument::fromJson(QByteArray::fromStdString(well.sourceRefsJson)).array();
+    for(const auto& reference:refs){
+        const auto row=reference.toObject();
+        add("source",row.value("sourceId").toString().toLongLong());
+        if(row.value("kind").toString()=="time_depth" && well.wellId>0 && well.timeDepthId>0){
+            const auto key=std::to_string(well.wellId)+"/"+std::to_string(well.timeDepthId);
+            inputs.push_back({"time-depth-preference-evidence",key,{}});
+        }
+    }
+}
+
 bool saveSnapshot(ProjectStore& st,const CorrelationInputSnapshot& value,std::string& error){
     if(value.id.empty()||value.projectId.empty()||value.fingerprint.empty()){error="输入快照身份不完整";return false;}
     const auto payload=ix::bytes(ix::encode(value));const auto checksum=ix::digest(payload);QSqlQuery exists;
@@ -35,9 +60,14 @@ bool saveSnapshot(ProjectStore& st,const CorrelationInputSnapshot& value,std::st
         if(!ix::parse(exists.value(1).toByteArray(),exists.value(0).toString(),original,error)||!ix::decode(original,stored,error))return false;
         // Additive optional fields may be absent in older payloads; compare the typed meaning,
         // while retaining the original immutable bytes and checksum in the database.
-        if(ix::digest(ix::bytes(ix::encode(stored)))!=checksum){error="输入快照不可覆盖";return false;}return true;
-    }
-    return st.exec("INSERT INTO correlation_input_snapshots(id,project_id,fingerprint,created,payload,digest) VALUES(?,?,?,?,?,?)",{q(value.id),q(value.projectId),q(value.fingerprint),q(value.created),payload,checksum},error);
+        if(ix::digest(ix::bytes(ix::encode(stored)))!=checksum){error="输入快照不可覆盖";return false;}
+        exists.finish();
+    }else if(!st.exec("INSERT INTO correlation_input_snapshots(id,project_id,fingerprint,created,payload,digest) VALUES(?,?,?,?,?,?)",{q(value.id),q(value.projectId),q(value.fingerprint),q(value.created),payload,checksum},error))return false;
+    std::vector<ResultVersionRef> inputs;
+    for(const auto& well:value.wells)addWellInputs(well,inputs);
+    for(const auto& horizon:value.horizons)
+        if(horizon.resourceId>0)inputs.push_back({"horizon",std::to_string(horizon.resourceId),{}});
+    return persistResultDependencies(st,{"correlation-snapshot",value.id,value.fingerprint},inputs,error);
 }
 template<class T> bool saveNamed(ProjectStore& st,const QString& table,const T& value,std::string& error){
     if(!ix::validate(value,error))return false;const auto payload=ix::bytes(ix::encode(value));const auto checksum=ix::digest(payload);QSqlQuery r;
@@ -171,6 +201,17 @@ bool DataService::commitInterpretation(const InterpretationDocument& document,co
     QJsonObject manifest;if(!ix::encodeStored(st,saved,manifest,error))return false;const auto payload=ix::bytes(manifest);
     if(!st.exec("INSERT INTO interpretation_revisions(revision,interpretation_id,parent_revision,created,author,note,payload,digest) VALUES(?,?,?,?,?,?,?,?)",{q(saved.revision),q(saved.id),q(saved.parentRevision),q(saved.created),q(saved.author),q(saved.note),payload,ix::digest(payload)},error))return false;
     if(found){QSqlQuery updated;if(!st.exec("UPDATE interpretations SET name=?,head_revision=?,well_count=? WHERE id=? AND head_revision=?",{q(saved.name),q(saved.revision),int(saved.wells.size()),q(saved.id),q(options.expectedHeadRevision)},error,&updated))return false;if(updated.numRowsAffected()!=1){error="解释版本冲突";return false;}}
+    std::vector<ResultVersionRef> inputs;
+    if(!saved.snapshot.id.empty())inputs.push_back({"correlation-snapshot",saved.snapshot.id,saved.snapshot.fingerprint});
+    else for(const auto& well:saved.wells)addWellInputs(well.input,inputs);
+    if(!saved.parentRevision.empty())inputs.push_back({"interpretation",saved.id,saved.parentRevision});
+    for(const auto& t:saved.templates)
+        if(!saved.activeTemplateId.empty() && t.id==saved.activeTemplateId)
+            inputs.push_back({"interpretation-template",t.id,t.version});
+    for(const auto& c:saved.clusterings)
+        if(!saved.activeClusteringId.empty() && c.id==saved.activeClusteringId)
+            inputs.push_back({"interpretation-clustering",c.id,c.version});
+    if(!persistResultDependencies(st,{"interpretation",saved.id,saved.revision},inputs,error))return false;
     if(!st.exec("INSERT INTO interpretation_commits(idempotency_key,request_hash,interpretation_id,revision) VALUES(?,?,?,?)",{q(options.idempotencyKey),requestHash,q(saved.id),q(saved.revision)},error)||!tx.commit(error))return false;
     result={saved.id,saved.revision,false};return true;
 }

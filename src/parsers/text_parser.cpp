@@ -25,10 +25,12 @@ bool mapWellCoordinateTables(ParsedFile&,const ParseOptions&,const CancelCheck&)
 namespace {
 std::string s(const QString& value) { return value.toUtf8().toStdString(); }
 QString q(const std::string& value) { return QString::fromUtf8(value); }
-QString wellToken(QString text) {
+QString wellToken(QString text, bool requireWholeName=false) {
     thread_local const QRegularExpression wellPattern(QStringLiteral("[A-Z]{1,8}[0-9]{1,4}(?:-[A-Z]{0,3}[0-9]{1,4}[A-Z0-9]*){1,5}"));
     text=text.trimmed().toUpper();text.replace('_','-');text.replace(QChar(0x2013),'-');text.replace(QChar(0x2014),'-');
-    const auto match=wellPattern.match(text); return match.hasMatch()?match.captured():QString();
+    const auto match=wellPattern.match(text);
+    if(!match.hasMatch() || (requireWholeName && match.capturedLength()!=text.size()))return {};
+    return match.captured();
 }
 bool cancelledNow(const CancelCheck& cancelled, int) { return cancelled && cancelled(); }
 void addIssue(ParsedFile& out, const char* code, const QString& message, int row=0, bool blocking=false, const QString& original={}) {
@@ -390,8 +392,12 @@ ParsedFile detail::parseVdbLas2(const std::string& path, const std::string& boun
 }
 
 std::string canonicalWellName(const std::string& text) {
-    QString raw=q(text).trimmed().toUpper();const QString token=wellToken(raw);if(!token.isEmpty())return s(token);
-    if(raw.endsWith(QStringLiteral("井")))raw.chop(1);return s(raw.trimmed());
+    QString raw=q(text).trimmed().toUpper();
+    if(raw.endsWith(QStringLiteral("井")))raw.chop(1);
+    raw=raw.trimmed();
+    // A declared identifier can contain a geographic prefix outside the Latin well pattern.
+    const QString token=wellToken(raw,true);
+    return s(token.isEmpty() ? raw : token);
 }
 ParsedFile parseTextFile(const std::string& path,const ParseOptions& options,const CancelCheck& cancelled) {
     ParsedFile out;out.path=path;out.kind="text";

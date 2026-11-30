@@ -105,6 +105,7 @@ void MainWindow::setupUi(WorkstationLauncher workstation,WorkstationLauncher loc
     action(QStringLiteral("导入目录"),"importDirectory",[this]{importDirectory();});
     action(QStringLiteral("刷新"),"refresh",[this]{if(ready())refreshAll();});
     action(QStringLiteral("备份数据库"),"backupDatabase",[this]{backupDatabase();});
+    action(QStringLiteral("成果影响追踪"),"resultImpact",[this]{showResultImpact();});
     action(QStringLiteral("更多使用案例"),"usageExamples",[this]{showTutorials();});
     action(QStringLiteral("合成数据示例"),"syntheticExample",[this]{
         if(!requireIdle())return;

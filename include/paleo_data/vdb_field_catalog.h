@@ -59,6 +59,21 @@ struct VdbStandardField {
     int projectRow;
 };
 
+// Effective offline checks for a single catalogue field. A registered profile
+// may also require a field or specify a date format. Conditional requirements
+// remain conditional until that profile supplies the applicable requirement.
+enum class VdbRuleSource { Unspecified, Standard, Project };
+struct VdbWireFieldRule {
+    std::string_view valueType;
+    VdbRuleSource typeSource;
+    int decimals; // -1 if precision is not specified
+    VdbRuleSource decimalsSource;
+    bool requiredByStandard;
+    VdbRequirement projectRequirement;
+    bool required() const { return requiredByStandard || projectRequirement == VdbRequirement::Required; }
+};
+VdbWireFieldRule vdbWireFieldRule(const VdbStandardField& field);
+
 enum class VdbMappingStatus {
     ModelDefined, OriginalFileMember, FormatPending, MissingDatasetCode,
     LocalExchangeMetadata, FieldPending, ValueRuleRequired, InvalidInput

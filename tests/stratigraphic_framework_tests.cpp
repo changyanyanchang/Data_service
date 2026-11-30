@@ -151,6 +151,18 @@ static void persistence()
         SubIntervalResultBinding b, out;
         b.kind = "well_facies"; b.schemeId = committed.id; b.subInterval = subs[1]->id; b.wellId = 1; b.assetRef = "asset:wf1";
         CHECK(ds.bindSubIntervalResult(b, out, err) && out.interval == committed.intervals[0].id);
+        {
+            DataService reader;
+            ResultImpactReport impact;
+            CHECK(reader.openProjectReadOnly(path,err));
+            CHECK(reader.queryResultImpact({"stratigraphic-scheme",committed.id,committed.revision.value},impact,err));
+            CHECK(impact.affected.size()==1);
+            if(impact.affected.size()==1){
+                CHECK(impact.affected.front().result.key==out.id && impact.affected.front().distance==1);
+                CHECK(impact.affected.front().result.kind=="subinterval-result");
+            }
+            CHECK(reader.queryResultImpact({"well","2",{}},impact,err) && impact.affected.empty());
+        }
         b.kind = "single_factor"; b.subInterval = subs[0]->id; b.wellId = 0; CHECK(ds.bindSubIntervalResult(b, out, err));
         b.kind = "map"; b.subInterval = fw::subIntervalsOf(committed, committed.intervals[1].id)[1]->id; CHECK(ds.bindSubIntervalResult(b, out, err));
         SubIntervalResultBinding agg; agg.kind = "composite"; agg.schemeId = committed.id; agg.interval = committed.intervals[0].id; agg.aggregate = true;
@@ -510,6 +522,20 @@ static void seismicStratigraphyAndQueryApis()
     winQ.computeWindowAttributes = true;
     winQ.computeDepthRange = true;
     std::vector<DataEntry> timeDepths;CHECK(ds.listData("time_depth",wellId,timeDepths,err)&&timeDepths.size()==1);
+    if(!timeDepths.empty()){
+        for(const auto& input:std::vector<ResultVersionRef>{{"time-depth",std::to_string(timeDepths[0].id),{}},
+                                                             {"time-depth-preference",std::to_string(wellId),{}}}){
+            ResultImpactReport impacts;
+            CHECK(ds.queryResultImpact(input,impacts,err));
+            const ResultVersionRef schemeRef{"stratigraphic-scheme",buildRep.schemeId,buildRep.revision.value};
+            CHECK(std::any_of(impacts.affected.begin(),impacts.affected.end(),[&](const auto& hit){
+                return hit.distance==1 && hit.result==schemeRef;
+            }));
+            CHECK(std::count_if(impacts.affected.begin(),impacts.affected.end(),[&](const auto& hit){
+                return hit.distance==2 && hit.result.kind=="interval-track" && hit.result.version==buildRep.revision.value;
+            })==2);
+        }
+    }
     winQ.timeDepthBindings={{wellId,timeDepths.front().id}};
     SeismicHorizonWindowResult winRes;
     CHECK(ds.readSeismicHorizonWindow(winQ, winRes, err));

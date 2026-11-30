@@ -90,6 +90,9 @@ bool vdbProjectionChanged(const ProjectStore& st,long long revision,bool& change
             OR EXISTS (
                 SELECT 1 FROM pds_model_items i WHERE i.sequence>m.projection_sequence
                 AND (i.source_id=m.source_id OR (i.kind='source' AND i.object_id=m.source_id) OR i.kind='store')
+                -- Registering lineage alone writes no geological values. Any
+                -- physical edit in the same transaction keeps its own item.
+                AND (i.kind<>'store' OR coalesce(json_extract(i.metadata,'$.provenanceOnly'),0)=0)
                 AND (i.kind NOT IN ('source','store') OR NOT EXISTS (
                     SELECT 1 FROM vdb_exchange_publication_journal peer
                     JOIN pds_model_items pub ON pub.sequence=peer.sequence AND pub.kind='vdb_revision'

@@ -87,6 +87,7 @@ private:
     void openSource();
     void showDocument();
     void backupDatabase();
+    void showResultImpact();
     long long selectedSourceId() const;
     void editMap();
     void editSection(bool create);

@@ -814,6 +814,24 @@ const VdbFieldDefinition* vdbFieldByProjectRow(int projectRow) {
     return &kFields[projectRow - kFields[0].projectRow];
 }
 
+VdbWireFieldRule vdbWireFieldRule(const VdbStandardField& field) {
+    const auto* project = vdbFieldByProjectRow(field.projectRow);
+    VdbWireFieldRule rule{
+        field.valueType, field.valueType.empty() ? VdbRuleSource::Unspecified : VdbRuleSource::Standard,
+        field.decimals, field.decimals >= 0 ? VdbRuleSource::Standard : VdbRuleSource::Unspecified,
+        field.constraint == "必填", project ? project->requirement : VdbRequirement::Unspecified
+    };
+    if (project && rule.valueType.empty() && project->shape == VdbValueShape::Text) {
+        rule.valueType = "string";
+        rule.typeSource = VdbRuleSource::Project;
+    }
+    if (project && rule.decimals < 0 && project->decimals >= 0) {
+        rule.decimals = project->decimals;
+        rule.decimalsSource = VdbRuleSource::Project;
+    }
+    return rule;
+}
+
 std::span<const VdbFieldDefinition> vdbFields(const VdbDatasetDefinition& dataset) {
     const auto* group = vdbDatasetByKey(dataset.key);
     if (!group) return {};

@@ -174,6 +174,13 @@ static inline void ibm_native( void* buf ) {
     memcpy( &u, buf, sizeof( u ) );
 
     manthi = u & 0x00ffffff;
+    /* paleo local patch: IBM hexadecimal floating point with an all-zero
+     * fraction represents zero even when the characteristic is nonzero. */
+    if (manthi == 0) {
+        u &= UINT32_C(0x80000000);
+        memcpy(buf, &u, sizeof(u));
+        return;
+    }
     ix     = manthi >> 21;
     iexp   = ( ( u & 0x7f000000 ) - it[ix] ) << 1;
     manthi = manthi * mt[ix] + iexp;

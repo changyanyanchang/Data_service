@@ -9,6 +9,7 @@
 #include "source_relocation.h"
 #include "object_descriptor.h"
 #include "model_changes.h"
+#include "result_impact.h"
 #include "curve_window.h"
 #include "metadata_read.h"
 #include "wellbore_identity.h"
@@ -382,6 +383,11 @@ public:
     // Persisted metadata after-images only; never restores historical numeric arrays.
     // Missing legacy journal reports available=false; unmanaged writes require rebuild.
     bool readModelChangeHead(ModelChangeHead& result,std::string& error) const;
+    // A repeated registration is idempotent only with the same complete input set.
+    bool registerResultDependencies(const ResultVersionRef& result,const std::vector<ResultVersionRef>& inputs,
+                                    std::string& error);
+    bool queryResultImpact(const ResultVersionRef& changed,ResultImpactReport& result,std::string& error) const;
+    bool queryModelChangeImpact(const ModelChangeHead& since,ResultImpactReport& result,std::string& error) const;
     bool readModelChanges(const ModelChangeQuery& query,ModelChangePage& result,std::string& error) const;
     // Prepared-model publication starts a distinct generation; values and storeId stay unchanged.
     bool forkModelGeneration(const ModelChangeHead& expected,ModelChangeHead& renewed,std::string& error);

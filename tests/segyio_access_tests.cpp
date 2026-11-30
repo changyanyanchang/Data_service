@@ -44,6 +44,7 @@ int width(int format) {
 }
 bool unsignedFormat(int format) { return format == 10 || format == 11 || format == 12 || format == 16; }
 float expected(int il, int xl, int sample, int format = 5) {
+    if (format == 1 && sample < 2) return 0;
     return float(il * 100 + xl * 10 + sample - (unsignedFormat(format) ? 0 : 3));
 }
 quint32 ibm(float value) {
@@ -61,7 +62,11 @@ QByteArray samples(int il, int xl, int count, int format, bool little) {
         const float value = expected(il, xl, sample, format);
         const int offset = sample * width(format);
         switch (format) {
-        case 1: put(result, offset, ibm(value), little); break;
+        case 1: {
+            const quint32 encoded = sample == 0 ? 0x40000000u : sample == 1 ? 0xc1000000u : ibm(value);
+            put(result, offset, encoded, little);
+            break;
+        }
         case 2: put(result, offset, qint32(value), little); break;
         case 3: put(result, offset, qint16(value), little); break;
         case 5: { quint32 bits; std::memcpy(&bits, &value, 4); put(result, offset, bits, little); break; }
@@ -263,6 +268,10 @@ int main(int argc, char** argv) {
             require(info.sampleFormat == spec.format && info.byteOrder == (spec.little ? "little-endian" : "big-endian"), "format/endian declaration");
             require(service.readSeismicTrace(id, 5, {}, trace, error), error);
             for (int sample = 0; sample < 8; ++sample) require(trace.amplitudes[size_t(sample)] == expected(1,1,sample,spec.format), "decoded typed sample must match independently generated value");
+            if (spec.format == 1) {
+                require(!std::signbit(trace.amplitudes[0]) && std::signbit(trace.amplitudes[1]),
+                        "both IBM32 zero signs survive a nonzero characteristic");
+            }
         }
         done("little-endian IEEE, IBM, signed/unsigned integer and double decoding");
 

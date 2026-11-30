@@ -128,6 +128,41 @@ void checkWireSemantics() {
             vdbFieldDirection(4,static_cast<VdbDirection>(99)).status == VdbMappingStatus::InvalidInput,
             "invalid input must remain distinguishable");
 }
+
+void checkEffectiveWireRules() {
+    std::array<int, 3> counts{};
+    for (const auto& dataset : vdbDatasets()) {
+        if (dataset.formats.front() != VdbFileFormat::Json ||
+            dataset.typeCode.empty() || dataset.standardCatalogueRow == 0) continue;
+        for (const auto& field : vdbStandardFields(dataset)) {
+            const auto rule = vdbWireFieldRule(field);
+            ++counts.at(static_cast<std::size_t>(rule.typeSource));
+            if (rule.typeSource == VdbRuleSource::Standard)
+                require(rule.valueType == field.valueType, "preserve the exact wire type");
+            if (rule.typeSource == VdbRuleSource::Unspecified)
+                require(rule.valueType.empty(), "unconfirmed type was inferred");
+        }
+    }
+    require(counts == std::array{3,335,2}, "wire types across 19 authorized JSON download models");
+    auto rule = [](std::string_view dataset, std::string_view code) {
+        const auto* group = vdbDatasetByCode(dataset);
+        const auto* field = group ? vdbStandardFieldByCode(*group, code) : nullptr;
+        require(field != nullptr, "missing control field");
+        return vdbWireFieldRule(*field);
+    };
+    const auto grade = rule("VDB_3", "STRATA_LEVEL");
+    require(grade.required() && grade.requiredByStandard && grade.projectRequirement == VdbRequirement::Pending,
+            "distinguish file and project requiredness");
+    const auto symbol = rule("VDB_1", "UWI");
+    require(symbol.projectRequirement == VdbRequirement::Conditional && !symbol.required(),
+            "offline rules must not promote a conditional project field");
+    require(rule("VDB_17", "Facies_Code").typeSource == VdbRuleSource::Project &&
+            rule("VDB_314", "Inline").typeSource == VdbRuleSource::Unspecified,
+            "another software's code cannot determine a missing type");
+    const auto depth = rule("VDB_314", "Z");
+    require(depth.decimals == 2 && depth.decimalsSource == VdbRuleSource::Standard,
+            "use the written precision independently from the unresolved depth unit");
+}
 }
 
 int main() {
@@ -135,6 +170,7 @@ int main() {
         checkEveryProjectRow();
         checkWorkbookDefinitions();
         checkWireSemantics();
+        checkEffectiveWireRules();
         return 0;
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

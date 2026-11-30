@@ -27,3 +27,7 @@
 - 道数超过 `INT_MAX` 时返回 `SEGY_INVALID_FIELD_VALUE`，替代仅Debug生效的断言和Release中的窄化转换。
 - 服务仍使用64位文件偏移；接口的道数上限明确遵循该版本segyio的int道编号。
 - 大文件回归：`tests/segyio_access_tests.cpp` 的Windows稀疏文件尾道读取（逻辑大小超过2GB，实际磁盘分配小于4MB）。
+
+## S3 · IBM 浮点零振幅
+
+IBM 32 位浮点的小数位全零时，任何特征指数均表示零。转换时保留符号并输出 IEEE 零。`segyio_access_tests` 通过底座读道接口覆盖带非零特征指数的正零和负零。

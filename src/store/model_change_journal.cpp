@@ -48,6 +48,18 @@ QString dirty(const QString& kind,const QString& id,const QString& source,const 
         " WHERE (SELECT operation_id FROM pds_model_context WHERE singleton=1) IS NOT NULL ON CONFLICT(kind,object_id) DO UPDATE SET source_id=excluded.source_id,deleted=excluded.deleted;";
 }
 QString source(const QString& id){const auto key="coalesce("+id+",0)";return dirty("'source'",key,key);}
+struct ResultTable {QString kind,key,version;};
+const QMap<QString,ResultTable> resultTables{
+    {"interpretations",{"interpretation","id","head_revision"}},
+    {"interpretation_commits",{"interpretation","interpretation_id","revision"}},
+    {"interpretation_revisions",{"interpretation","interpretation_id","revision"}},
+    {"correlation_input_snapshots",{"correlation-snapshot","id","fingerprint"}},
+    {"interpretation_templates",{"interpretation-template","id","version"}},
+    {"interpretation_clusterings",{"interpretation-clustering","id","version"}},
+    {"interpretation_payloads",{"interpretation-payload","hash","hash"}},
+    {"strat_schemes",{"stratigraphic-scheme","id","head_revision"}},
+    {"strat_scheme_revisions",{"stratigraphic-scheme","scheme_id","revision"}},
+    {"strat_result_bindings",{"subinterval-result","id","id"}}};
 QString touch(const QString& kind,const QString& id,const QString& sourceId,const QString& wellId="0",const QString& deleted="0") {
     return dirty("'"+kind+"'",id,sourceId,deleted)+source("coalesce("+sourceId+",0)")+
         dirty("'well'","coalesce("+wellId+",0)","0");
@@ -57,6 +69,22 @@ QString relationSource(const QString& table,const QString& id,const QString& key
 }
 QString relationWell(const QString& table,const QString& id,const QString& key="id") {
     return "(SELECT well_id FROM "+table+" WHERE "+key+"="+id+")";
+}
+// Catalogue cards also refresh after edits to their children. Keep the original
+// journal projection and mark which of its well/source cards actually changed.
+QString directParentInputs(const QString& table,const QString& row){
+    const auto mark=[](const QString& kind,const QString& id){
+        return dirty("'impact-direct-"+kind+"'","coalesce("+id+",0)","0");
+    };
+    if(table=="wells")return mark("well",row+".id");
+    if(table=="sources")return mark("source",row+".id");
+    if(table=="source_relations")return mark("source",row+".source_id")+mark("source",row+".target_source_id");
+    if(table=="issues" || table=="source_coordinate_systems")return mark("source",row+".source_id");
+    if(table=="wellbore_source_bindings" || table=="wellbore_published_members")
+        return mark("well",row+".well_id")+mark("source",row+".source_id");
+    if(table=="well_header_details" || table=="wellbore_identities" || table=="wellbore_external_bindings" || table=="wellbore_depth_context")
+        return mark("well",row+".well_id");
+    return {};
 }
 bool installTriggers(ProjectStore& store,std::string& error) {
     QSqlQuery uwiColumn;
@@ -89,8 +117,17 @@ bool installTriggers(ProjectStore& store,std::string& error) {
         // Exchange queues and site bindings can change without changing geological data.
         if(table.startsWith("vdb_exchange_")||table.startsWith("pds_model_")||table.startsWith("pds_well_query_")||table.startsWith("curve_window_")||table=="well_header_field_sources"||table=="object_revisions"||table=="source_scan_cache"||table=="changes")continue;
         for(const auto& event:QStringList{"INSERT","UPDATE","DELETE"}){
+            const auto product=resultTables.constFind(table);
+            // Editing or deleting a content-addressed chunk invalidates the
+            // manifest that referenced it. No existing inverse index covers it.
+            const bool precise=product!=resultTables.cend() && (table!="interpretation_payloads" || event=="INSERT");
             const auto image=[&](const QString& row){
                 const auto id=row+".id",sid=row+".source_id",wid=row+".well_id";const bool removed=event=="DELETE";
+                if(precise){
+                    const auto token="'result-ref:'||json_array('"+product->kind+"',"+row+"."+product->key+
+                                     ","+row+"."+product->version+")";
+                    return dirty(token,"1","0",removed?"1":"0");
+                }
                 if(table=="sources")return dirty("'source'",id,id,removed?"1":"0");
                 if(table=="vdb_geo_object")return dirty("'vdb_object'",id,"0",removed?"1":"0");
                 if(table=="vdb_geo_revision")return dirty("'vdb_object'",row+".object_id","0");
@@ -130,6 +167,13 @@ bool installTriggers(ProjectStore& store,std::string& error) {
                 return dirty("'store'","0","0");
             };
             const auto trigger="pds_model_"+table+"_"+event.left(1).toLower();
+            if(precise){
+                QSqlQuery installed;
+                if(!raw(store,"SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?",{trigger},error,&installed))return false;
+                const bool legacy=installed.next() && !installed.value(0).toString().contains("'result-ref:'");
+                installed.finish();
+                if(legacy && !raw(store,"DROP TRIGGER \""+trigger+"\"",{},error))return false;
+            }
             QString body="UPDATE pds_model_state SET unmanaged=1 WHERE singleton=1 AND (SELECT operation_id FROM pds_model_context WHERE singleton=1) IS NULL;";
             if(event=="UPDATE")body+=image("OLD");body+=image(event=="DELETE"?"OLD":"NEW");
             QString condition;QString timing="AFTER";
@@ -148,14 +192,31 @@ bool installTriggers(ProjectStore& store,std::string& error) {
                     if(!raw(store,"CREATE TRIGGER IF NOT EXISTS pds_model_ds_meta_before_i BEFORE INSERT ON ds_meta WHEN NEW.key NOT LIKE 'model_change_%' BEGIN INSERT INTO pds_model_meta_before(key,old_value,had_value) VALUES(NEW.key,(SELECT value FROM ds_meta WHERE key=NEW.key),EXISTS(SELECT 1 FROM ds_meta WHERE key=NEW.key)) ON CONFLICT(key) DO UPDATE SET old_value=excluded.old_value,had_value=excluded.had_value; END",{},error))return false;
                     condition+=" AND EXISTS(SELECT 1 FROM pds_model_meta_before WHERE key=NEW.key AND (had_value=0 OR old_value IS NOT NEW.value))";
                 }else if(event=="UPDATE")condition+=" AND (OLD.key IS NOT NEW.key OR OLD.value IS NOT NEW.value)";
+                if(event!="DELETE"){
+                    // A single SDK preference replacement records well-scoped inputs in the
+                    // same transaction. Any other writer still gets the conservative item.
+                    const auto beforeMatch=event=="INSERT"
+                        ?QStringLiteral("proof.before_value IS NULL")
+                        :QStringLiteral("OLD.key=NEW.key AND proof.before_value IS OLD.value");
+                    condition+=" AND NOT (NEW.key='correlation_time_depth_preferences_v1' AND EXISTS("
+                        "SELECT 1 FROM pds_model_preference_write proof JOIN pds_model_context c "
+                        "ON c.singleton=1 AND c.operation_id=proof.operation_id WHERE proof.singleton=1 "
+                        "AND proof.after_value IS NEW.value AND "+beforeMatch+"))";
+                }
             }
-            if(table=="ds_meta"&&event=="INSERT") {
+            if(table=="ds_meta"&&event!="DELETE") {
                 QSqlQuery existing;
                 if(!raw(store,"SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?",{trigger},error,&existing))return false;
-                const bool legacy=existing.next()&&existing.value(0).toString().contains("BEFORE INSERT",Qt::CaseInsensitive);existing.finish();
+                const bool legacy=existing.next()&&!existing.value(0).toString().contains("pds_model_preference_write");existing.finish();
                 if(legacy&&!raw(store,"DROP TRIGGER \""+trigger+"\"",{},error))return false;
             }
             if(!raw(store,"CREATE TRIGGER IF NOT EXISTS \""+trigger+"\" "+timing+" "+event+" ON \""+table+"\""+condition+" BEGIN "+body+" END",{},error))return false;
+            QString parents=directParentInputs(table,event=="DELETE"?"OLD":"NEW");
+            if(!parents.isEmpty()){
+                if(event=="UPDATE")parents+=directParentInputs(table,"OLD");
+                if(!raw(store,"CREATE TRIGGER IF NOT EXISTS \""+trigger+"_impact_parent\" "+timing+" "+event+
+                        " ON \""+table+"\""+condition+" BEGIN "+parents+" END",{},error))return false;
+            }
         }
     }return true;
 }
@@ -253,7 +314,18 @@ bool finalize(const ProjectStore& constant,std::string& error) {
     const auto operation=context.value(0).toString();context.finish();if(operation.isEmpty())return true;
     QSqlQuery dirtyRows;if(!raw(store,"SELECT kind,object_id,source_id,deleted FROM pds_model_dirty WHERE object_id>0 OR kind='store' ORDER BY kind,object_id",{},error,&dirtyRows))return false;
     struct Item{QString kind;long long id,source;bool deleted;};std::vector<Item> items;
-    while(dirtyRows.next()){if(items.size()>=100000){error="ModelChangeBudgetExceeded: dirty object limit";return false;}items.push_back({dirtyRows.value(0).toString(),dirtyRows.value(1).toLongLong(),dirtyRows.value(2).toLongLong(),dirtyRows.value(3).toBool()});}dirtyRows.finish();
+    QSet<qint64> directWells,directSources;
+    while(dirtyRows.next()){
+        const auto kind=dirtyRows.value(0).toString();
+        const auto id=dirtyRows.value(1).toLongLong();
+        if(kind=="impact-direct-source")directSources.insert(id);
+        else if(kind=="impact-direct-well")directWells.insert(id);
+        else {
+            if(items.size()>=100000){error="ModelChangeBudgetExceeded: dirty object limit";return false;}
+            items.push_back({kind,id,dirtyRows.value(2).toLongLong(),dirtyRows.value(3).toBool()});
+        }
+    }
+    dirtyRows.finish();
     if(!items.empty()){
         QSqlQuery head;if(!raw(store,"SELECT sequence FROM pds_model_state WHERE singleton=1",{},error,&head)||!head.next())return false;
         const auto previous=head.value(0).toLongLong();if(previous<0||previous==std::numeric_limits<long long>::max()){error="Model change sequence exhausted";return false;}const auto seq=previous+1;head.finish();
@@ -261,6 +333,19 @@ bool finalize(const ProjectStore& constant,std::string& error) {
         long long ordinal=0,totalBytes=0;
         for(auto& item:items){
             QJsonObject image;if(!objectImage(store,item.kind,item.id,image,item.deleted,error))return false;
+            if(item.kind=="source")image["impactDirect"]=directSources.contains(item.id);
+            else if(item.kind=="well")image["impactDirect"]=directWells.contains(item.id);
+            else if(item.source>0)image["impactDirect"]=true;
+            const bool lineageOnly=item.kind.startsWith("lineage-ref:");
+            if(lineageOnly || item.kind.startsWith("result-ref:")){
+                // Preserve the legacy public rebuild indication and attach the
+                // exact scientific reference for consumers of the impact API.
+                const auto ref=QJsonDocument::fromJson(item.kind.sliced(item.kind.indexOf(':')+1).toUtf8()).array();
+                if(ref.size()!=3){error="InvalidResultChangeIdentity";return false;}
+                item.kind="store";item.id=0;
+                image={{"schema",1},{"kind","store"},{"id","0"},{"requiresRebuild",true},{"resultInput",ref}};
+                if(lineageOnly)image["provenanceOnly"]=true;
+            }
             if(item.kind=="well"&&!updateWellQueryIndex(store,item.id,item.deleted,image.value("value").toObject().value("name").toString(),error))return false;
             const auto bytes=QJsonDocument(image).toJson(QJsonDocument::Compact);totalBytes+=bytes.size();
             if(bytes.size()>8*1024*1024||totalBytes>64*1024*1024){error="ModelChangeBudgetExceeded: metadata image limit";return false;}
@@ -306,6 +391,7 @@ bool ensureModelChangeJournal(ProjectStore& store,std::string& error) {
         "CREATE TABLE IF NOT EXISTS pds_model_state(singleton INTEGER PRIMARY KEY,store_id TEXT NOT NULL,generation TEXT NOT NULL,sequence INTEGER NOT NULL,unmanaged INTEGER NOT NULL) WITHOUT ROWID",
         "CREATE TABLE IF NOT EXISTS pds_model_context(singleton INTEGER PRIMARY KEY,operation_id TEXT) WITHOUT ROWID",
         "CREATE TABLE IF NOT EXISTS pds_model_meta_before(key TEXT PRIMARY KEY,old_value TEXT,had_value INTEGER NOT NULL) WITHOUT ROWID",
+        "CREATE TABLE IF NOT EXISTS pds_model_preference_write(singleton INTEGER PRIMARY KEY CHECK(singleton=1),operation_id TEXT NOT NULL,before_value TEXT,after_value TEXT NOT NULL) WITHOUT ROWID",
         "CREATE TABLE IF NOT EXISTS pds_model_dirty(kind TEXT NOT NULL,object_id INTEGER NOT NULL,source_id INTEGER NOT NULL,deleted INTEGER NOT NULL,PRIMARY KEY(kind,object_id)) WITHOUT ROWID",
         "CREATE TABLE IF NOT EXISTS pds_model_batches(sequence INTEGER PRIMARY KEY,operation_id TEXT NOT NULL UNIQUE) WITHOUT ROWID",
         "CREATE TABLE IF NOT EXISTS pds_model_items(sequence INTEGER NOT NULL,ordinal INTEGER NOT NULL,kind TEXT NOT NULL,object_id INTEGER NOT NULL,source_id INTEGER NOT NULL,deleted INTEGER NOT NULL,metadata TEXT NOT NULL,PRIMARY KEY(sequence,ordinal)) WITHOUT ROWID"

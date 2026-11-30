@@ -10,6 +10,8 @@
 - CSV/LAS、SpreadsheetML XML、XLS/XLSX、部分 Petrel 文本格式、地震层位文本和图件元信息解析。
 - 每文件事务、重复检查、来源追溯、质量标记、人工修改、明确重导入、重开和数据库备份。
 - [曲线真窗口、分页和显式旧库升级](docs/curve-windows.md)，按命中小块读取并携带预算/取消。
+- [多源地质模型与编码质检标准](docs/multisource-model-quality.md)及[实际资料导入验收](docs/external-import-acceptance.md)。
+- 工区工具栏的“成果影响追踪”可按来源或对象查询直接和间接使用它的成果及修订。宿主也可通过 SDK 登记和查询依赖，见[成果修订与影响核查](docs/result-impact.md)。
 - [薄元数据变更日志与写入代次保护](docs/model-changes.md)，供宿主事务性维护增量投影。
 - 基于 segyio 的有界文件检查、单道、INLINE/XLINE、时间切片和 XY 路径剖面；大地震体始终保持外部路径。
 - 原始分辨率的剖面/切片、多点坐标剖面墙、1:1 缩放和原尺寸 PNG 导出；详情见 [高清地震指南](docs/hd-seismic.md)。

@@ -163,12 +163,24 @@ void run(){
     VdbSendOptions target;target.bindingId=b.id;target.localResourceId="result-1";
     target.name="Reviewed layer";target.bo="SIDE";target.bot="井筒";
     VdbJob queued;check(live.confirm("cmd-result-1",current.currentRevisionId,target,queued,e),e);
+    ResultImpactReport impact;
+    const auto immutable=ResultVersionRef{"vdb-object",std::to_string(received.objectId),std::to_string(current.currentRevisionId)};
+    const auto frozen=ResultVersionRef{"vdb-delivery",std::to_string(queued.id),immutable.version};
+    if(!db.queryResultImpact({"vdb-asset",current.members.at(0).sha256,{}},impact,e))
+        throw std::runtime_error("Could not query native asset "+current.members.at(0).sha256+": "+e);
+    check(std::any_of(impact.affected.begin(),impact.affected.end(),[&](const auto& x){return x.result==frozen && x.distance==2;}),
+          "file digest to frozen VDB delivery dependency lost");
+    check(db.queryResultImpact({"vdb-object",immutable.key,std::to_string(first)},impact,e),e);
+    check(std::none_of(impact.affected.begin(),impact.affected.end(),[&](const auto& x){return x.result==frozen;}),
+          "independent remote replacement incorrectly depends on an older revision");
     VdbJob pending;
     target.localResourceId="result-2";check(live.confirm("cmd-result-2",current.currentRevisionId,target,pending,e),e);
     VdbJob previousLease;
     check(live.claim(pending.id,"pre-snapshot uploader",60,previousLease,e)
         && live.recordFile(previousLease,0,"transient-upload",e),e);
     const auto bundle=tmp.filePath("backup").toStdString(),recovery=tmp.filePath("recovered").toStdString();
+    const ResultVersionRef review{"peer-review","strata-handoff","1"};
+    check(db.registerResultDependencies(review,{frozen},e),e);
     phase="create backup";check(db.backupVdbProject(bundle,e),e);
     check(!db.backupVdbProject(bundle,e),"backup never overwrites a preceding bundle");
     check(!db.backupVdbProject(tmp.filePath("cancelled").toStdString(),e,[]{return true;})
@@ -181,6 +193,11 @@ void run(){
     check(!DataService::restoreVdbProject(bundle,recovery,e),"restore never overwrites another project");
     {
         phase="recover jobs";DataService restored;check(restored.openProject(recovery,e),e);
+        ResultImpactReport restoredImpact;
+        check(restored.queryResultImpact({"vdb-asset",current.members.at(0).sha256,{}},restoredImpact,e),e);
+        check(std::any_of(restoredImpact.affected.begin(),restoredImpact.affected.end(),[&](const auto& x){
+            return x.result==review && x.distance==3;
+        }),"recovered bundle lost the original -> VDB object -> delivery -> reviewed product chain");
         VdbProject copy(restored);VdbRevision before;
         check(copy.revision(first,before,e)&&before.members.size()==1,e);
         QFile original(QDir(QString::fromStdString(recovery)).filePath(QString::fromStdString(before.members[0].storedPath)));

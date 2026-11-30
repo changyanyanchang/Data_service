@@ -66,6 +66,18 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);try{
     CorrelationInputSnapshot differentResource;require(service.captureCorrelationInputs(xyzRequest,differentResource,error),error);require(!timeDepthReference(differentResource).contains("businessConventionEvidence"),"Preference for another resource on the same well cannot leak");
     const auto otherFile=temp.path()+"/other-well.checkshots";QByteArray otherBytes=preferredBytes;otherBytes.replace("TEST-1","TEST-2");file(otherFile,otherBytes);require(service.importFile(u(otherFile),{},report,error),error);std::vector<WellSummary> evidenceWells;require(service.listWells(evidenceWells,error),error);long long otherWell=0;for(const auto& value:evidenceWells)if(value.name=="TEST-2")otherWell=value.id;require(otherWell>0,"Other well for evidence isolation");std::vector<DataEntry> otherRelations;require(service.listData("time_depth",otherWell,otherRelations,error)&&otherRelations.size()==1,"Other well relation");require(service.saveCorrelationTimeDepthPreferences({{otherWell,otherRelations[0].id,"{\"source\":\"another synthetic well\"}"}},error),error);CorrelationInputSnapshot differentWell;require(service.captureCorrelationInputs(preferredRequest,differentWell,error),error);require(!timeDepthReference(differentWell).contains("businessConventionEvidence"),"Preference for another well cannot leak");
     preferenceEvidence.insert("revision","synthetic evidence revision");require(service.saveCorrelationTimeDepthPreferences({{wellId,preferredId,evidenceText()}},error),error);CorrelationInputSnapshot revisedEvidence;require(service.captureCorrelationInputs(preferredRequest,revisedEvidence,error)&&revisedEvidence.fingerprint!=withEvidence.fingerprint,"Changing preference evidence changes input identity");CorrelationInputSnapshot historicalEvidence;require(service.readCorrelationSnapshot(withEvidence.id,historicalEvidence,error),error);require(timeDepthReference(historicalEvidence)==timeDepthReference(withEvidence)&&!timeDepthReference(historicalEvidence).value("businessConventionEvidence").toObject().contains("revision"),"Saved evidence remains immutable after preference revision");require(queryValue(db,"SELECT payload FROM well_objects WHERE id=?",{preferredId}).toString()==preferredPayload,"Capture cannot alter TD source metadata or arrays");{QFile source(preferredFile);require(source.open(QIODevice::ReadOnly)&&source.readAll()==preferredBytes,"Capture cannot alter source bytes");}
+    {
+        ResultImpactReport hits;
+        const auto key=std::to_string(wellId)+"/"+std::to_string(preferredId);
+        require(service.queryResultImpact({"time-depth-preference-evidence",key,{}},hits,error),error);
+        auto usesEvidence=[&](const CorrelationInputSnapshot& captured){
+            return std::any_of(hits.affected.begin(),hits.affected.end(),[&](const auto& hit){
+                return hit.distance==1 && hit.result==ResultVersionRef{"correlation-snapshot",captured.id,captured.fingerprint};
+            });
+        };
+        require(usesEvidence(withEvidence) && usesEvidence(noEvidence),"adding or changing evidence affects snapshots selecting this relation");
+        require(!usesEvidence(differentResource) && !usesEvidence(snapshot),"other resource and curve-only snapshots remain independent");
+    }
     InterpretationDocument doc;doc.name="Enping test";doc.projectId=snapshot.projectId;doc.snapshot=snapshot;doc.author="tester";doc.viewStateJson="{\"flatten\":\"T70\"}";
     WellInterpretation well;well.wellId=wellId;well.name="TEST-1";well.input=snapshot.wells.front();
     well.input.timeDepth.timeSign="negated";well.input.timeDepth.relationName="complete-numeric-contract";well.input.timeDepth.timeType="TWT";well.input.timeDepth.timeUnit="ms";well.input.timeDepth.coordinateSystem="TEST";well.input.timeDepth.coordinateUnit="m";well.input.timeDepth.positionDepthInfo.depthType="TVDSS";TimeDepthPoint td;td.depthValue=100;td.timeValue=-50;td.x=123;td.y=456;td.z=-97;well.input.timeDepth.depthTimePairs.push_back(td);well.input.surveyDepthInfo.mdReference="KB";
@@ -78,6 +90,16 @@ int main(int argc,char** argv){QCoreApplication app(argc,argv);try{
     InterpretationTemplate templ;templ.id="template";templ.version="1";templ.name="standard";templ.referenceWellId=wellId;templ.sourceReconciliationJson="{\"tolerance\":0.5,\"originalDepth\":100.25}";InterpretationTemplateSegment segment;segment.segmentId="E3";segment.boundaryFractions={0,0.5,1};segment.directions={1,-1};segment.parentGroups={0,0};segment.parentDirections={-1,-1};segment.sequenceIdentities={"A","B"};templ.segments.push_back(segment);doc.templates.push_back(templ);doc.activeTemplateId=templ.id;
     InterpretationClustering cluster;cluster.id="cluster";cluster.version="1";cluster.name="group";cluster.members.push_back({wellId,2,true});doc.clusterings.push_back(cluster);doc.activeClusteringId=cluster.id;
     InterpretationCommitResult committed;InterpretationCommitOptions options;options.idempotencyKey="save-1";require(service.commitInterpretation(doc,options,committed,error),error);require(!committed.revision.empty()&&!committed.reused,"initial commit");
+    {
+        DataService reader;
+        require(reader.openProjectReadOnly(u(project),error),error);
+        ResultImpactReport impact;
+        require(reader.queryResultImpact({"curve",std::to_string(snapshot.wells.front().curveId),{}},impact,error),error);
+        const auto reached=std::find_if(impact.affected.begin(),impact.affected.end(),[&](const auto& hit){
+            return hit.result==ResultVersionRef{"interpretation",committed.interpretationId,committed.revision};
+        });
+        require(reached!=impact.affected.end() && reached->distance==2,"curve -> captured snapshot -> interpretation after reopen");
+    }
     InterpretationCommitResult duplicate;require(service.commitInterpretation(doc,options,duplicate,error)&&duplicate.reused&&duplicate.revision==committed.revision,"idempotent retry");auto altered=doc;altered.name="changed";require(!service.commitInterpretation(altered,options,duplicate,error),"same key different payload rejected");
     InterpretationDocument restored;require(service.readInterpretationRevision(committed.interpretationId,"",restored,error),error);require(restored.wells[0].series[0].values[0]==series.values[0]&&std::isnan(restored.wells[0].series[0].values[1])&&restored.wells[0].series[0].quality==series.quality,"numeric and NaN round trip");
     require(restored.wells[0].input.timeDepth.depthTimePairs[0].z==-97&&restored.wells[0].input.timeDepth.coordinateSystem=="TEST"&&restored.wells[0].input.surveyDepthInfo.mdReference=="KB","geometry context round trip");

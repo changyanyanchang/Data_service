@@ -3,6 +3,7 @@
 // 2. 提供按地震小层/层位或常规地质分层道提取测井曲线与辅助层段道的统一查询接口。
 #include "paleo_data/service.h"
 #include "store/project_store.h"
+#include "flow/stratigraphic_scheme_commit.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -40,6 +41,7 @@ struct NormalizedTdPoint {
 
 struct WellTdCurve {
     long long wellId = 0;
+    long long timeDepthId = 0;
     std::string wellName;
     double wellheadX = Missing;
     double wellheadY = Missing;
@@ -311,11 +313,13 @@ bool extractWellTdCurve(const DataService& ds, const ProjectStore& st, long long
             if (isFinite(p.depthValue) && isFinite(p.timeValue)) ++validCount;
         }
         if (tdId == preferredTdId && validCount >= 2) {
+            out.timeDepthId=tdId;
             bestTable = std::move(t);
             bestValidCount = validCount;
             break;
         }
         if (validCount > bestValidCount) {
+            out.timeDepthId=tdId;
             bestValidCount = validCount;
             bestTable = std::move(t);
         }
@@ -457,7 +461,7 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
     // 2. 提取工区各井的时深关系与井轨迹 XY 包围盒
     std::vector<CorrelationTimeDepthPreference> tdPrefs;
     std::string ignoredErr;
-    readCorrelationTimeDepthPreferences(tdPrefs, ignoredErr);
+    if(!readCorrelationTimeDepthPreferences(tdPrefs,error))return false;
     std::map<long long, long long> prefByWell;
     for (const auto& p : tdPrefs) prefByWell[p.wellId] = p.timeDepthId;
 
@@ -662,8 +666,17 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
     std::vector<FrameworkIssue> issues;
     Transaction publication(st,error);
     if(!publication.active || isCancelled())return false;
-    if (!commitStratigraphicScheme(scheme, expectedHead, committed, issues, error))
+    std::vector<ResultVersionRef> inputs;
+    for(const auto& group:orderedHorizons)
+        for(auto id:group.allIds)inputs.push_back({"horizon",std::to_string(id),{}});
+    for(const auto& well:wellCurves){
+        inputs.push_back({"well",std::to_string(well.wellId),{}});
+        inputs.push_back({"time-depth",std::to_string(well.timeDepthId),{}});
+        inputs.push_back({"time-depth-preference",std::to_string(well.wellId),{}});
+    }
+    if (!commitSchemeWithInputs(st,scheme,expectedHead,committed,issues,error,std::move(inputs)))
         return false;
+    const std::vector<ResultVersionRef> schemeInput{{"stratigraphic-scheme",committed.id,committed.revision.value}};
 
     report.schemeId = committed.id;
     report.revision = committed.revision;
@@ -708,6 +721,7 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
                          error, &qInsTrack))
                 return false;
             const long long horizonTrackId = qInsTrack.lastInsertId().toLongLong();
+            if(!persistResultDependencies(st,{"interval-track",std::to_string(horizonTrackId),committed.revision.value},schemeInput,error))return false;
 
             int ordinal = 0;
             for (const auto& ip : ipicks) {
@@ -736,6 +750,7 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
                          error, &qInsSubTrack))
                 return false;
             const long long subTrackId = qInsSubTrack.lastInsertId().toLongLong();
+            if(!persistResultDependencies(st,{"interval-track",std::to_string(subTrackId),committed.revision.value},schemeInput,error))return false;
 
             int subOrdinal = 0;
             for (const auto& ip : ipicks) {
@@ -792,9 +807,11 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
                         {"points", markerPoints},
                         {"generated",generated}
                     };
+                    QSqlQuery inserted;
                     if (!st.exec("INSERT INTO well_objects(well_id,source_id,kind,name,payload) VALUES(?,NULL,'markers',?,?)",
-                                 {wellId, QStringLiteral("地震层位标志层"), json(payload)}, error))
+                                 {wellId, QStringLiteral("地震层位标志层"), json(payload)}, error,&inserted))
                         return false;
+                    if(!persistResultDependencies(st,{"markers",std::to_string(inserted.lastInsertId().toLongLong()),committed.revision.value},schemeInput,error))return false;
                 }
             }
         }

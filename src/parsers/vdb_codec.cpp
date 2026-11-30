@@ -158,8 +158,7 @@ std::set<std::string_view> requiredCodes(const VdbCodecProfile& profile, const V
         reject("VdbInvalidCodecBudget");
     std::set<std::string_view> required;
     for (const auto& field : vdbStandardFields(group)) {
-        const auto* project = vdbFieldByProjectRow(field.projectRow);
-        if (field.constraint == "必填" || (project && project->requirement == VdbRequirement::Required))
+        if (vdbWireFieldRule(field).required())
             required.insert(field.code);
     }
     for (const auto& code : profile.requiredWireCodes) {
@@ -173,9 +172,8 @@ std::set<std::string_view> requiredCodes(const VdbCodecProfile& profile, const V
 void checkValue(const VdbDatasetDefinition& group, const VdbStandardField& field, std::string_view token, const QJsonValue& value,
                 const VdbCodecProfile& profile) {
     if (value.isNull()) return; // Presence/non-null is checked separately for each required field.
-    const auto* project = vdbFieldByProjectRow(field.projectRow);
-    auto type = field.valueType;
-    if (type.empty() && project && project->shape == VdbValueShape::Text) type = "string";
+    const auto rule = vdbWireFieldRule(field);
+    const auto type = rule.valueType;
     if (type.empty()) reject("VdbFieldTypeUnconfirmed: " + std::string(field.code));
     if (field.code == "STRATA_LEVEL" && group.typeCode == "VDB_3" && value.isString()) {
         const auto label = text(value.toString());
@@ -200,8 +198,7 @@ void checkValue(const VdbDatasetDefinition& group, const VdbStandardField& field
         if (token.find_first_of(".eE") == token.npos) return;
     } else if ((type == "double" || type == "decimal") && value.isDouble()) {
         const auto exact = decimal(token);
-        const auto precision=field.decimals>=0?field.decimals:(project?project->decimals:-1);
-        if (precision >= 0 && exact.exponent < -precision)
+        if (rule.decimals >= 0 && exact.exponent < -rule.decimals)
             reject("VdbFieldPrecision: " + std::string(field.code));
         return;
     }

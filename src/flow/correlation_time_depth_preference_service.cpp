@@ -1,8 +1,8 @@
 #include "store/project_store.h"
 #include <QJsonDocument>
 #include <QJsonParseError>
-#include <QSet>
 #include <algorithm>
+#include <map>
 #include <set>
 
 namespace paleo::data {
@@ -44,6 +44,44 @@ bool validateOwnership(const ProjectStore& store,const std::vector<CorrelationTi
         if(!row.next()||row.value(0).toLongLong()!=value.wellId){error="时深优选编号不存在或不属于指定井：井 "+std::to_string(value.wellId)+"，时深 "+std::to_string(value.timeDepthId);return false;}}
     return true;
 }
+
+bool recordPreferenceDelta(const ProjectStore& store,
+                           const std::vector<CorrelationTimeDepthPreference>& before,
+                           const std::vector<CorrelationTimeDepthPreference>& after,
+                           std::string& error) {
+    struct Change {
+        const CorrelationTimeDepthPreference* oldValue = nullptr;
+        const CorrelationTimeDepthPreference* newValue = nullptr;
+    };
+    std::map<long long, Change> wells;
+    for (const auto& value : before) wells[value.wellId].oldValue = &value;
+    for (const auto& value : after) wells[value.wellId].newValue = &value;
+
+    QJsonArray changes;
+    const auto record = [&](const QString& kind, const QString& key) {
+        changes.append(QJsonArray{kind, key, QStringLiteral("")});
+    };
+    for (const auto& [wellId, change] : wells) {
+        const auto* oldValue = change.oldValue;
+        const auto* newValue = change.newValue;
+        const auto wellKey = QString::number(wellId);
+        const auto evidenceKey = [&](const CorrelationTimeDepthPreference& pref) {
+            return wellKey + "/" + QString::number(pref.timeDepthId);
+        };
+        if (oldValue && newValue && oldValue->timeDepthId == newValue->timeDepthId) {
+            if (oldValue->evidenceJson != newValue->evidenceJson)
+                record("time-depth-preference-evidence", evidenceKey(*newValue));
+            continue;
+        }
+        record("time-depth-preference", wellKey);
+        if (oldValue) record("time-depth-preference-evidence", evidenceKey(*oldValue));
+        if (newValue) record("time-depth-preference-evidence", evidenceKey(*newValue));
+    }
+    return store.exec("INSERT INTO pds_model_dirty(kind,object_id,source_id,deleted) "
+                      "SELECT 'result-ref:'||value,1,0,0 FROM json_each(?) WHERE true "
+                      "ON CONFLICT(kind,object_id) DO NOTHING",
+                      {QString::fromUtf8(QJsonDocument(changes).toJson(QJsonDocument::Compact))},error);
+}
 }
 bool DataService::readCorrelationTimeDepthPreferences(std::vector<CorrelationTimeDepthPreference>& result,std::string& error)const{
     result.clear();error.clear();QSqlQuery row;if(!impl_->store.exec("SELECT value FROM ds_meta WHERE key=?",{preferenceKey},error,&row))return false;
@@ -56,11 +94,25 @@ bool DataService::saveCorrelationTimeDepthPreferences(const std::vector<Correlat
     error.clear();std::vector<CorrelationTimeDepthPreference> values;if(!normalized(input,values,error))return false;
     const auto after=encode(values);const auto serialized=json(after);if(serialized.toUtf8().size()>16*1024*1024){error="时深优选记录超过 16 MiB";return false;}
     auto& store=impl_->store;Transaction tx(store,error);if(!tx.active||!validateOwnership(store,values,error))return false;
-    QSqlQuery row;if(!store.exec("SELECT value FROM ds_meta WHERE key=?",{preferenceKey},error,&row))return false;QJsonValue before(QJsonValue::Null);
-    if(row.next()){std::vector<CorrelationTimeDepthPreference> previous;if(!decode(row.value(0).toString(),previous,error))return false;before=encode(previous);}row.finish();
+    QSqlQuery row;
+    if(!store.exec("SELECT value FROM ds_meta WHERE key=?",{preferenceKey},error,&row))return false;
+    QJsonValue before(QJsonValue::Null);
+    QVariant original;
+    std::vector<CorrelationTimeDepthPreference> previous;
+    if(row.next()){
+        original=row.value(0);
+        if(!decode(original.toString(),previous,error))return false;
+        before=encode(previous);
+    }
+    row.finish();
+    if(previous.empty() && values.empty())return tx.commit(error);
     if(before==QJsonValue(after))return tx.commit(error);
     const auto audit=json(QJsonObject{{"preferenceKey",preferenceKey},{"before",before},{"after",after},{"sourceMetadataChanged",false},{"sourceArraysChanged",false}});
-    return store.exec("INSERT INTO ds_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",{preferenceKey,serialized},error)
+    return store.exec("INSERT INTO pds_model_preference_write(singleton,operation_id,before_value,after_value) "
+                      "SELECT 1,operation_id,?,? FROM pds_model_context WHERE singleton=1",{original,serialized},error)
+        &&store.exec("INSERT INTO ds_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",{preferenceKey,serialized},error)
+        &&store.exec("DELETE FROM pds_model_preference_write WHERE singleton=1",{},error)
+        &&recordPreferenceDelta(store,previous,values,error)
         &&store.exec("INSERT INTO changes(kind,entity_id,description) VALUES(?,?,?)",{"correlation_time_depth_preferences",0,audit},error)&&tx.commit(error);
 }
 }

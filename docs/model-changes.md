@@ -15,6 +15,8 @@ batch 和 items 与业务值同事务提交。失败/回滚不推进 head；只�
 不生成 batch。已保存的 B1 元数据在 B2 后仍独立可读，不查询当前值或原件。它不是历史
 数值版本库，不承诺旧数组恢复，也不代替对象修订/facet 消费依赖。
 
+按变更基线核查受影响的下游成果、手工或自动登记消费的输入版本，见[工区成果修订与影响核查](result-impact.md)。
+
 `readModelChanges` 按 sequence/ordinal 游标有界读取，`complete` 表示本 batch 完结；
 同一 batch 可跨页，接收方应先暂存完整 batch，再原子推进自己的 checkpoint。
 `sequence=0` 选择首个大于 afterSequence 的 batch。expectedGeneration 不匹配、指定

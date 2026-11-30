@@ -46,6 +46,17 @@ int main(int argc,char** argv) {
         mapping={};mapping.coordinateOrder="yx";mapping.coordinateSystem="TEST_CRS";mapping.coordinateUnit="m";
         p=parseFile(utf8(coordPath),mapping);check(p.wells[0].wellInfo.wellheadX==300000&&p.wells[0].wellInfo.wellheadY==2000000,"explicit axes honored");
 #ifndef PALEO_TEXT_TEST_STUB
+        const auto named=write(temp.path(),"distinct-wells.csv",
+                               QByteArray("井号,X,Y\n甲AB4-12,100,200\nAB4-12,101,201\n"));
+        p=parseFile(named);
+        check(p.wells.size()==2 && !has(p,"coordinate_row_invalid"), "prefixed and unprefixed well identifiers stay distinct");
+        bool prefixed=false,plain=false;
+        for(const auto& well:p.wells) {
+            const auto& info=well.wellInfo;
+            prefixed |= info.wellName=="甲AB4-12" && info.wellheadX==100;
+            plain |= info.wellName=="AB4-12" && info.wellheadX==101;
+        }
+        check(prefixed && plain, "each coordinate is attributed to its complete declared well name");
         const auto labelled=write(temp.path(),"coordinate-table.csv",QByteArray("井号,X（纵坐标）,Y（横坐标）\nSYNTH-1,2360000,300000\nSYNTH-2,2361000,0\nTOTAL,,\n"));
         p=parseFile(labelled);check(p.kind=="coordinates"&&p.wells.size()==2,"labelled coordinate table produces only actual wells");
         check(p.wells[0].wellInfo.wellheadX==300000&&p.wells[0].wellInfo.wellheadY==2360000,"semantic horizontal/vertical labels override X/Y prefixes");

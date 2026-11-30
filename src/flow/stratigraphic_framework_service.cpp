@@ -2,6 +2,7 @@
 // 不改动任何既有表/原始资料（非破坏、可回滚：删除 strat_* 表即恢复旧状态）。
 #include "paleo_data/service.h"
 #include "store/interpretation_store.h"
+#include "flow/stratigraphic_scheme_commit.h"
 #include <QJsonDocument>
 #include <algorithm>
 #include <cmath>
@@ -201,8 +202,9 @@ bool invalidateAffected(ProjectStore& st,const StratigraphicScheme& before,const
     for(const auto& id:ids)if(!st.exec("UPDATE strat_result_bindings SET status='stale' WHERE id=?",{q(id)},error))return false;
     return true;
 }
-bool commitInternal(ProjectStore& st, StratigraphicScheme scheme, const std::string& expected, StratigraphicScheme& committed,
-                    std::vector<FrameworkIssue>& issues, std::string& error)
+}
+bool detail::commitSchemeWithInputs(ProjectStore& st, StratigraphicScheme scheme, const std::string& expected, StratigraphicScheme& committed,
+                    std::vector<FrameworkIssue>& issues, std::string& error, std::vector<ResultVersionRef> inputs)
 {
     if (st.readOnly) { error = "只读工程不能写入层段方案"; return false; }
     if (scheme.id.empty()) scheme.id = s(ix::newId());
@@ -246,17 +248,20 @@ bool commitInternal(ProjectStore& st, StratigraphicScheme scheme, const std::str
     if (!st.exec("INSERT INTO strat_scheme_revisions(revision,scheme_id,parent_revision,created,author,note,payload,digest) VALUES(?,?,?,?,?,?,?,?)",
                  {idq(scheme.revision), q(scheme.id), q(head), q(scheme.created), q(scheme.author), q(scheme.note), payload, ix::digest(payload)}, error)) return false;
     if (existing && !invalidateAffected(st,before,scheme,error))return false;
+    if(existing)inputs.push_back({"stratigraphic-scheme",scheme.id,head});
+    for(const auto& boundary:scheme.boundaries)
+        if(boundary.seismicHorizonResourceId>0)inputs.push_back({"horizon",std::to_string(boundary.seismicHorizonResourceId),{}});
+    if(!persistResultDependencies(st,{"stratigraphic-scheme",scheme.id,scheme.revision.value},inputs,error))return false;
     if (!tx.commit(error)) return false;
     committed = scheme;
     return true;
-}
 }
 
 bool DataService::commitStratigraphicScheme(const StratigraphicScheme& scheme, const std::string& expectedHeadRevision,
                                             StratigraphicScheme& committed, std::vector<FrameworkIssue>& issues, std::string& error)
 {
     error.clear(); issues.clear();
-    return commitInternal(impl_->store, scheme, expectedHeadRevision, committed, issues, error);
+    return commitSchemeWithInputs(impl_->store, scheme, expectedHeadRevision, committed, issues, error,{});
 }
 
 bool DataService::listStratigraphicSchemes(std::vector<StratigraphicSchemeSummary>& result, std::string& error) const
@@ -297,7 +302,8 @@ bool DataService::restoreStratigraphicSchemeRevision(const std::string& schemeId
     if (!readRevision(impl_->store, schemeId, revision, old, error)) return false;
     old.note = "restore " + revision;
     std::vector<FrameworkIssue> issues;
-    return commitInternal(impl_->store, old, expectedHeadRevision, committed, issues, error);
+    return commitSchemeWithInputs(impl_->store, old, expectedHeadRevision, committed, issues, error,
+                          {{"stratigraphic-scheme",schemeId,revision}});
 }
 
 bool DataService::readWellSubIntervalRange(const std::string& schemeId, const std::string& revision, long long wellId,
@@ -339,6 +345,18 @@ bool DataService::bindSubIntervalResult(const SubIntervalResultBinding& in, SubI
     const QString sql = QString("INSERT INTO strat_result_bindings(%1) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)").arg(BindingColumns);
     if (!st.exec(sql, {q(b.id), q(b.kind), q(b.schemeId), idq(b.schemeRevision), idq(b.subInterval), idq(b.interval), b.aggregate ? 1 : 0,
                        b.wellId, q(b.assetRef), q(b.inputFingerprint), q(b.legacyLabel), q(b.status), q(b.created), q(b.detailJson)}, error)) return false;
+    std::vector<ResultVersionRef> inputs{{"stratigraphic-scheme",b.schemeId,b.schemeRevision.value}};
+    if(b.wellId>0)inputs.push_back({"well",std::to_string(b.wellId),{}});
+    if(b.kind=="seismic_facies"){
+        if(const auto* interval=fw::findInterval(scheme,b.interval)){
+            for(const auto& id:{interval->top,interval->bottom}){
+                const auto* boundary=fw::findBoundary(scheme,id);
+                if(boundary && boundary->seismicHorizonResourceId>0)
+                    inputs.push_back({"horizon",std::to_string(boundary->seismicHorizonResourceId),{}});
+            }
+        }
+    }
+    if(!persistResultDependencies(st,{"subinterval-result",b.id,b.id},inputs,error))return false;
     if (!tx.commit(error)) return false;
     stored = b;
     return true;
