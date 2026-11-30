@@ -11,10 +11,41 @@ import tempfile
 from urllib.parse import urlencode
 
 
+def verified_wellhead(reader, native, expected_bore):
+    """Download a submitted wire file as its independent recipient and check the control point."""
+    from store import SOFTWARE
+    packages = reader.call("GET", "/exchange/searchAllPackageList?" + urlencode(
+        {"current": 1, "size": 100, "software": SOFTWARE}))
+    matches = []
+    for package in packages["records"]:
+        listing = reader.call("GET", "/exchange/getResourceListBySynergistic?" + urlencode(
+            {"packageId": package["id"], "current": 1, "size": 100}))
+        matches.extend(row for row in listing["records"] if row["id"] == native["resultId"])
+    if len(matches) != 1 or matches[0]["typeCode"] != "VDB_1" or matches[0]["bo"] != "SYN-01":
+        raise RuntimeError("Independent receiver did not find the unique submitted wellhead")
+    file_id = matches[0]["vdbFileId"]
+    data = reader.call("GET", "/exchange/downloadFile/" + file_id, raw=True)
+    rows = json.loads(data)
+    if len(rows) != 1:
+        raise RuntimeError("Invalid number of result rows")
+    row = rows[0]
+    if (native["well"],native["bore"],row["Well_Name"],row["Wellbore_Name"]) != (
+            "SYN-01",expected_bore,"SYN-01",expected_bore):
+        raise RuntimeError("Receiver well/bore names do not match the reopened workstation")
+    if (row["Horizontal_coordinate_system"], row["Coord_Units"], row["Longitude"], row["Latitude"]) != (
+            "EPSG:32650", "m", 117.015039, 30.014668):
+        raise RuntimeError("Independent receiver's published CRS, units or geographic coordinates changed")
+    if any(not math.isclose(row[key], expected, rel_tol=0, abs_tol=.001)
+           for key, expected in (("X", 501450.26340), ("Y", 3320410.78284))):
+        raise RuntimeError("Independent receiver's projected coordinates disagree with the control point")
+    return {"fileId": file_id, "resultId": native["resultId"], "row": row,
+            "receiverSha256": hashlib.sha256(data).hexdigest()}
+
+
 def run(args, output):
     sys.path.insert(0, str(args.simulator.resolve()))
     from acceptance import LocalPeer, start_server
-    from store import SCENARIO, SOFTWARE
+    from store import SCENARIO
     source_sha = None
     expected_bore = "SIDE-1"
     if args.name_input:
@@ -59,35 +90,11 @@ def run(args, output):
         native = json.loads(workstation.read_text(encoding="utf-8"))
         reader = LocalPeer(ready["apiPort"])
         reader.login()
-        packages = reader.call("GET", "/exchange/searchAllPackageList?" + urlencode(
-            {"current": 1, "size": 100, "software": SOFTWARE}))
-        matches = []
-        for package in packages["records"]:
-            listing = reader.call("GET", "/exchange/getResourceListBySynergistic?" + urlencode(
-                {"packageId": package["id"], "current": 1, "size": 100}))
-            matches.extend(row for row in listing["records"] if row["id"] == native["resultId"])
-        if len(matches) != 1 or matches[0]["typeCode"] != "VDB_1" or matches[0]["bo"] != "SYN-01":
-            raise RuntimeError("Independent receiver did not find the unique submitted wellhead")
-        file_id = matches[0]["vdbFileId"]
-        data = reader.call("GET", "/exchange/downloadFile/" + file_id, raw=True)
-        rows = json.loads(data)
-        if len(rows) != 1:
-            raise RuntimeError("Invalid number of result rows")
-        row = rows[0]
-        if (native["well"],native["bore"],row["Well_Name"],row["Wellbore_Name"]) != (
-                "SYN-01",expected_bore,"SYN-01",expected_bore):
-            raise RuntimeError("Receiver well/bore names do not match the reopened workstation")
+        proof = verified_wellhead(reader, native, expected_bore)
         if source_sha and hashlib.sha256((platform.blobs/source_sha).read_bytes()).hexdigest()!=source_sha:
             raise RuntimeError("Name completion changed the original scene file")
-        if (row["Horizontal_coordinate_system"], row["Coord_Units"], row["Longitude"], row["Latitude"]) != (
-                "EPSG:32650", "m", 117.015039, 30.014668):
-            raise RuntimeError("Independent receiver's published CRS, units or geographic coordinates changed")
-        if any(not math.isclose(row[key], expected, rel_tol=0, abs_tol=.001)
-               for key, expected in (("X", 501450.26340), ("Y", 3320410.78284))):
-            raise RuntimeError("Independent receiver's projected coordinates disagree with the control point")
-        receiver.write_text(json.dumps({"fileId": file_id, "resultId": native["resultId"], "row": row,
-                            "inputCase": args.name_input or "both", "originalSceneSha256": source_sha,
-                            "receiverSha256": hashlib.sha256(data).hexdigest()}, ensure_ascii=False, indent=2), encoding="utf-8")
+        proof.update(inputCase=args.name_input or "both", originalSceneSha256=source_sha)
+        receiver.write_text(json.dumps(proof, ensure_ascii=False, indent=2), encoding="utf-8")
     finally:
         server.terminate()
         server.wait(timeout=10)

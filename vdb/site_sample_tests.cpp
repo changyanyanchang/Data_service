@@ -18,6 +18,7 @@
 using namespace paleo::data;
 using namespace paleo::data::vdb;
 void projectionAcceptance(const QString& stage,const QString& root,const QString& evidence,WorkstationClient&);
+void verifyExistingProject(const QString& stage,const QString& root,const QString& receipt);
 namespace {
 void check(bool ok,const std::string& reason){if(!ok)throw std::runtime_error(reason);}
 struct Agent {
@@ -105,6 +106,9 @@ int main(int argc,char** argv){
     try{
         const auto args=app.arguments();
         check(args.size()==5,"Expected stage, local agent, project and receipt path");
+        if(args[1].startsWith("--control-")){
+            verifyExistingProject(args[1],args[3],args[4]);return 0;
+        }
         Agent agent(args[2]);
         if(args[1]=="--receive")exercise(args[3],agent.client);
         else if(args[1]=="--reopen")reopen(args[3],args[4],agent.client);

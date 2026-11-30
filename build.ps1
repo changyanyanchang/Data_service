@@ -9,7 +9,8 @@ param(
     [string]$Generator='Ninja',
     [string]$Ninja='',
     [switch]$SkipFreeXL,
-    [switch]$Vdb
+    [switch]$Vdb,
+    [string]$VdbSimulatorRoot
 )
 $ErrorActionPreference='Stop'
 # Run in a compiler developer shell, or provide a setup .bat file explicitly.
@@ -29,6 +30,12 @@ if($prefix.Count){$configureArguments+="-DCMAKE_PREFIX_PATH=$($prefix -join ';')
 if($Ninja){$configureArguments+="-DCMAKE_MAKE_PROGRAM=$Ninja"}
 if($PSBoundParameters.ContainsKey('Vdb')){
     $configureArguments+=("-DPDS_BUILD_VDB="+$(if($Vdb){'ON'}else{'OFF'}))
+    if(-not $Vdb){$configureArguments+='-DPDS_INSTALL_VDB_SIMULATOR=OFF'}
+}
+if($VdbSimulatorRoot){
+    if($PSBoundParameters.ContainsKey('Vdb') -and -not $Vdb){throw 'The local VDB bundle requires VDB support.'}
+    $simulatorPath=(Resolve-Path -LiteralPath $VdbSimulatorRoot).Path
+    $configureArguments+=@('-DPDS_BUILD_VDB=ON','-DPDS_INSTALL_VDB_SIMULATOR=ON',"-DPDS_VDB_SIMULATOR_ROOT=$simulatorPath")
 }
 if($DependencyRoot){
     $configureArguments+="-DZLIB_ROOT=$DependencyRoot"

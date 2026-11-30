@@ -6,6 +6,10 @@ struct AgentStatus {
     int protocolMajor = 0;
     std::int64_t processId = 0;
 };
+struct SimulatorAgentPorts {
+    unsigned short helper=0, api=0;
+    std::string trustAnchor;
+};
 struct ConnectionProbe {
     bool helperVerified = false, downloadCatalogRead = false, uploadCatalogRead = false;
     std::vector<std::string> downloadTypeCodes, uploadTypeCodes;
@@ -48,6 +52,9 @@ public:
     explicit WorkstationClient(std::string channel = {});
     // Empty executablePath starts the installed sibling agent of the current application.
     AgentStatus startAgent(const std::string& executablePath = {}) const;
+    // A local simulator agent gets its two loopback ports and trust anchor in its
+    // own process environment. Other agents and the host's CEC settings are unaffected.
+    AgentStatus startAgent(const std::string& executablePath,const std::optional<SimulatorAgentPorts>& simulator) const;
     AgentStatus status() const;
     bool startsAtLogin() const;
     // Current Windows account only; requires an installed absolute executable when enabling.

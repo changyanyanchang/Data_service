@@ -1,5 +1,7 @@
 #include "project_panel.h"
 #include "dataset_picker.h"
+#include "local_model_catalog.h"
+#include <QCryptographicHash>
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -23,6 +25,7 @@
 #include <QTimer>
 #include <QUuid>
 #include <QVBoxLayout>
+#include <algorithm>
 
 using namespace paleo::data;
 using namespace paleo::data::vdb;
@@ -61,7 +64,7 @@ struct ProfileFields{
         }
         return p;
     }
-    void fill(bool active,const VdbCodecProfile& p){
+    void fill(bool active,const VdbCodecProfile& p) const{
         enabled->setChecked(active);layout->setCurrentIndex(int(p.layout));member->setText(q(p.arrayMember));
         QStringList fields;for(const auto& code:p.requiredWireCodes)fields<<q(code);
         required->setText(fields.join(','));evidence->setText(q(p.layoutEvidence));date->setText(q(p.datePattern));
@@ -76,7 +79,9 @@ class ProjectPanel final:public QWidget{
     const QString directory_;
     Connection connection_;
     const std::string channel_,agentPath_;
+    const std::optional<SimulatorAgentPorts> simulatorAgent_;
     const std::optional<VdbProjectPreset> preset_;
+    QString localModelCatalog_;
     WorkspaceRef project_;
     QLabel* identity_;
     QTabWidget* tabs_;
@@ -86,6 +91,11 @@ class ProjectPanel final:public QWidget{
     VdbDatasetPicker *inDataset_,*outDataset_,*selectedPicker_=nullptr;
     QPlainTextEdit* catalogDetails_;
     QStringList catalogConnection_;
+    QStringList localBindingContext_;
+    QStringList localBindingContext() const {
+        return {typeId_->text(), typeCode_->text(), projectId_->text(), workArea_->text(),
+                package_->currentData().toString(), related_->currentData().toString()};
+    }
     QSpinBox *packagePage_,*member_,*offset_;
     QLineEdit *bot_,*bo_,*targetCrs_,*start_,*end_,*zone_,*owners_,*scan_,*rev_,*head_,*record_,*wire_,*editValue_;
     QLineEdit *resource_,*name_,*outBo_,*outBot_,*crs_,*receivers_,*logId_,*evidence_,*command_;
@@ -111,9 +121,9 @@ class ProjectPanel final:public QWidget{
         if(requireProject && project_.storeId.empty()){note("请先核验当前工区。");return;}
         busy_=true;setEnabled(false);note("正在处理…");
         QPointer<ProjectPanel> guard(this);
-        auto* thread=QThread::create([action=std::move(action),guard,channel=channel_,agentPath=agentPath_]{
+        auto* thread=QThread::create([action=std::move(action),guard,channel=channel_,agentPath=agentPath_,simulator=simulatorAgent_]{
             Callback done;QString error;
-            try{WorkstationClient client(channel);client.startAgent(agentPath);done=action(client);}
+            try{WorkstationClient client(channel);client.startAgent(agentPath,simulator);done=action(client);}
             catch(const std::exception& e){error=QString::fromUtf8(e.what());}
             QMetaObject::invokeMethod(qApp,[guard,done=std::move(done),error]{
                 if(!guard)return;
@@ -237,6 +247,7 @@ class ProjectPanel final:public QWidget{
         bool ok=false;auto n=e->text().toLongLong(&ok);if(!ok||n<=0)throw std::runtime_error("请输入大于零的修订号");return n;
     }
     void buildBinding();
+    void fillLocalBinding(const ProfileFields& down, const ProfileFields& up);
     void buildReceive();
     void buildResults();
     void buildSend();
@@ -244,7 +255,8 @@ class ProjectPanel final:public QWidget{
 public:
     ProjectPanel(QString directory,Connection connection,const VdbWindowOptions& options,QWidget* parent):
         QWidget(parent),directory_(std::move(directory)),connection_(std::move(connection)),
-        channel_(options.channel),agentPath_(options.agentPath),preset_(options.projectPreset){
+        channel_(options.channel),agentPath_(options.agentPath),simulatorAgent_(options.simulatorAgent),preset_(options.projectPreset){
+        if (options.fixedConnection) localModelCatalog_ = options.localModelCatalog;
         auto* layout=new QVBoxLayout(this);
         auto* bar=new QHBoxLayout;identity_=new QLabel(directory_);identity_->setTextInteractionFlags(Qt::TextSelectableByMouse);
         auto* verify=new QPushButton("核验当前工区");bar->addWidget(identity_,1);bar->addWidget(verify);layout->addLayout(bar);
@@ -283,6 +295,52 @@ public:
     }
 };
 }
+void ProjectPanel::fillLocalBinding(const ProfileFields& down, const ProfileFields& up) {
+    if (!selectedPicker_ || selectedPicker_->selectedIdentity().size() != 2) {
+        note("请先读取授权并从目录中选择数据集。");
+        return;
+    }
+    const auto identity = selectedPicker_->selectedIdentity();
+    const auto settings = connection_().settings;
+    const auto model = readLocalVdbModel(localModelCatalog_, settings.software, settings.softwareVersion,
+                                         identity[0], identity[1]);
+    if (!projectId_->text().isEmpty() && projectId_->text() != model.projectId) {
+        note("当前 VDB 项目与本地模型登记的项目不同，请核对所选项目。");
+        return;
+    }
+    const auto package = package_->currentData().toString().toStdString();
+    const auto recipient = related_->currentData().toString().toStdString();
+    const bool selectedForUpload = selectedPicker_ == outDataset_;
+    run([=,this](const WorkstationClient& client) {
+        const auto matches = [&](const auto& choices) {
+            return std::any_of(choices.begin(), choices.end(), [&](const auto& choice) {
+                return q(choice.typeId) == identity[0] && q(choice.typeCode) == identity[1];
+            });
+        };
+        const bool receive = model.download && matches(client.availableDatasets(settings, false, package, {}));
+        const bool send = model.upload && matches(client.availableDatasets(settings, true, {}, recipient));
+        return [=,this] {
+            if (selectedForUpload ? !send : !receive) {
+                note("当前会话已无法使用所选数据集的这一方向，请重新读取授权。");
+                return;
+            }
+            // A saved binding is immutable. Different local endpoints or directional
+            // registrations need separate identities when reusing a data-service project.
+            const auto identityBytes = QJsonDocument(QJsonArray{q(settings.expectedBaseUrl), model.projectId,
+                model.reference, workArea_->text(), receive, send}).toJson(QJsonDocument::Compact);
+            const auto digest = QCryptographicHash::hash(identityBytes, QCryptographicHash::Sha256).toHex().left(16);
+            binding_->setText("local-" + identity[1] + "-" + QString::fromLatin1(digest));
+            projectId_->setText(model.projectId);
+            registration_->setText(model.reference);
+            manifest_->clear();
+            down.fill(receive, model.profile);
+            up.fill(send, model.profile);
+            localBindingContext_ = localBindingContext();
+            note("已按当前收发授权填入本地登记。核对后可保存到工区，收件时另选对象及井筒归属。");
+        };
+    });
+}
+
 void ProjectPanel::buildBinding(){
     auto* f=tab("登记与数据集");
     binding_=field(f,"本地绑定编号");projectId_=field(f,"VDB 项目编号");workArea_=field(f,"工区");
@@ -319,6 +377,15 @@ void ProjectPanel::buildBinding(){
     });
     registration_=field(f,"登记依据");manifest_=field(f,"多成员清单依据");
     auto down=ProfileFields(f,"下载"),up=ProfileFields(f,"上传");
+    if (!localModelCatalog_.isEmpty()) {
+        auto* fill = new QPushButton("填入本地模型登记");
+        fill->setObjectName("vdbLocalModelTemplate");
+        f->addRow(fill);
+        connect(fill, &QPushButton::clicked, this, [=,this] {
+            try { fillLocalBinding(down, up); }
+            catch (const std::exception& e) { note(QString::fromUtf8(e.what())); }
+        });
+    }
     if(preset_){
         const auto& b=preset_->binding;
         binding_->setText(q(b.id));projectId_->setText(q(b.projectId));workArea_->setText(q(b.workArea));
@@ -328,6 +395,10 @@ void ProjectPanel::buildBinding(){
         down.fill(b.downloadEnabled,b.downloadModel);up.fill(b.uploadEnabled,b.uploadModel);
     }
     button(f,"保存工区登记",[=,this]{
+        if (!localBindingContext_.isEmpty() && localBindingContext_ != localBindingContext()) {
+            note("登记所用的数据集、项目、工区或收发范围已更改，请重新填入本地模型登记。");
+            return;
+        }
         auto p=project_;auto s=connection_().settings;VdbBinding b;
         b.id=value(binding_);b.environment=s.expectedBaseUrl;b.software=s.software;b.softwareVersion=s.softwareVersion;
         b.projectId=value(projectId_);b.workArea=value(workArea_);b.typeId=value(typeId_);b.registrationReference=value(registration_);

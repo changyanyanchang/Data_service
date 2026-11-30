@@ -10,7 +10,7 @@ class QComboBox;class QListWidget;class QTableWidget;class QLineEdit;class QChec
 class MainWindow final : public QMainWindow {
 public:
     using WorkstationLauncher=std::function<QDialog*(QWidget*,const QString&)>;
-    explicit MainWindow(QWidget* parent=nullptr,WorkstationLauncher workstation={});
+    explicit MainWindow(QWidget* parent=nullptr,WorkstationLauncher workstation={},WorkstationLauncher localWorkstation={});
     ~MainWindow() override;
     bool openProjectPath(const QString& path, bool showFailureDialog=true);
     void selectKind(const QString& kind);
@@ -50,7 +50,10 @@ private:
     bool refreshing_=false,closeWhenIdle_=false;
     QPointer<QDialog> workstationDialog_;
     QString workstationProject_;
-    void setupUi(WorkstationLauncher workstation);
+    QAction* localWorkstationAction_=nullptr;
+    bool workstationIsLocal_=false;
+    void setupUi(WorkstationLauncher workstation,WorkstationLauncher localWorkstation);
+    void openWorkstation(const WorkstationLauncher&,bool local);
     void newProject();
     void chooseOpenProject();
     void importDirectory();

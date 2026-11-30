@@ -2,6 +2,7 @@
 #include "paleo_data/service.h"
 #include "paleo_data/vdb_workstation.h"
 #include "simulator_profile.h"
+#include "../demo/vdb/local_model_catalog.h"
 #include <QDeadlineTimer>
 #include <QDir>
 #include <QFile>
@@ -21,10 +22,13 @@ template<class Operation>void refused(Operation operation,const std::string& rea
     catch(const TransportError& ex){check(std::string(ex.what()).find(reason)!=std::string::npos,ex.what());return;}
     throw std::runtime_error("Expected refusal: "+reason);
 }
-void receive(const QString& root,const WorkstationClient& client,const AgentConnection& c){
+void receive(const QString& root,const WorkstationClient& client,const AgentConnection& c,const QString& registration){
     std::string error;
-    DataService db;check(db.createProject(root.toStdString(),"Projected wellhead",error),error);
-    check(db.setProjectCrs("EPSG:3857","m",error),error);
+    DataService db;
+    if(registration.isEmpty()){
+        check(db.createProject(root.toStdString(),"Projected wellhead",error),error);
+        check(db.setProjectCrs("EPSG:3857","m",error),error);
+    }else check(db.openProject(root.toStdString(),error),error);
     WellInfo well;well.wellName="SYN-01";long long id=0;
     check(db.declareIdentifiedWell(well,"SYN-UWI-01",id,error),error);
     const auto expectedBore=qEnvironmentVariable("PDS_TEST_WELLHEAD_BORE","SIDE-1").toStdString();
@@ -36,6 +40,18 @@ void receive(const QString& root,const WorkstationClient& client,const AgentConn
     b.typeId="sim-vdb-1";b.registrationReference="Synthetic wellhead projection profile";b.downloadEnabled=true;b.uploadEnabled=true;
     b.downloadModel.typeCode="VDB_1";b.downloadModel.layout=VdbJsonLayout::RecordArray;
     b.downloadModel.datePattern="yyyy-MM-dd";b.downloadModel.layoutEvidence="Synthetic wellhead record array";
+    if(!registration.isEmpty()){
+        const auto granted=client.availableDatasets(c.settings,false,"sim-package-1");
+        const auto entry=std::find_if(granted.begin(),granted.end(),[](const auto& item){
+            return item.typeCode=="VDB_1";
+        });
+        check(entry!=granted.end(),"Local service did not authorize wellhead downloads");
+        const auto model=readLocalVdbModel(registration,b.software,b.softwareVersion,
+                                           QString::fromStdString(entry->typeId),QString::fromStdString(entry->typeCode));
+        check(model.download && model.upload,"Installed wellhead registration did not allow both directions");
+        b.projectId=model.projectId.toStdString();b.typeId=entry->typeId;b.downloadModel=model.profile;
+        b.registrationReference=model.reference.toStdString();
+    }
     b.uploadModel=b.downloadModel;client.bindProject(p,b);
     const auto choices=client.availableCrs(c.settings,true,1,10,"3857");
     check(choices.size()==1&&!choices.front().wkt.empty(),"§4.19 target WKT missing");
@@ -104,9 +120,37 @@ void send(const QString& root,const QString& receipt,const WorkstationClient& cl
     throw std::runtime_error("Projected return timed out");
 }
 }
+void verifyExistingProject(const QString& stage,const QString& root,const QString& receipt){
+    DataService db;
+    std::string error;
+    const std::string controlName="客户已有井甲-01",controlUwi="USER-CONTROL-1",projectName="客户资料工区";
+    if(stage=="--control-create"){
+        check(db.createProject(root.toStdString(),projectName,error),error);
+        WellInfo well;well.wellName=controlName;
+        long long id=0;check(db.declareIdentifiedWell(well,controlUwi,id,error),error);
+        check(db.setProjectCrs("EPSG:3857","m",error),error);
+        return;
+    }
+    check(stage=="--control-before" || stage=="--control-after","Unknown customer verification");
+    check(db.openProjectReadOnly(root.toStdString(),error),error);
+    check(db.projectName()==projectName,"Project identity changed");
+    std::vector<WellSummary> wells;
+    std::optional<long long> control;
+    check(db.listWells(wells,error) && db.findWellByUwi(controlUwi,control,error),error);
+    check(control && std::any_of(wells.begin(),wells.end(),[&](const auto& w){
+        return w.id==*control && w.name==controlName;
+    }),"Existing well identity or name lost");
+    check(wells.size()==(stage=="--control-before"?1U:2U),"Unexpected sample or missing client well");
+    const QJsonObject proof{{"project",QString::fromStdString(projectName)},{"well",QString::fromStdString(controlName)},
+        {"uwi",QString::fromStdString(controlUwi)},{"wellId",QString::number(*control)},{"numberOfWells",int(wells.size())}};
+    QFile out(receipt);check(out.open(QIODevice::NewOnly|QIODevice::WriteOnly),"Cannot create control-well receipt");
+    const auto bytes=QJsonDocument(proof).toJson();check(out.write(bytes)==bytes.size()&&out.flush(),"Cannot persist control well");
+}
 void projectionAcceptance(const QString& stage,const QString& root,const QString& evidence,WorkstationClient& client){
     const AgentConnection c{simulator::settings(),{}};
-    if(stage=="--project-receive"){receive(root,client,c);return;}
+    if(stage=="--project-receive" || stage=="--project-receive-existing"){
+        receive(root,client,c,stage=="--project-receive-existing"?evidence:QString());return;
+    }
     if(stage=="--project-send"){send(root,evidence,client,c);return;}
     check(stage=="--project-readback","Unknown projection stage");
     QFile file(evidence);check(file.open(QIODevice::ReadOnly),"Missing independent projection receipt");

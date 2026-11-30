@@ -30,8 +30,10 @@ if(-not (Test-Path -LiteralPath (Join-Path $binaryDirectory 'paleo_data_demo.exe
 $cache=Join-Path $BuildDirectory 'CMakeCache.txt'
 if(-not (Test-Path -LiteralPath $cache)){throw 'The build directory has no CMake cache.'}
 $vdbEnabled=[bool](Select-String -LiteralPath $cache -Pattern '^PDS_BUILD_VDB:BOOL=(1|ON|TRUE|YES)$' -Quiet)
+$localVdb=$vdbEnabled -and (Select-String -LiteralPath $cache -Pattern '^PDS_INSTALL_VDB_SIMULATOR:BOOL=(1|ON|TRUE|YES)$' -Quiet)
 $requiredPrograms=@('paleo_data_snapshot_worker.exe')
 if($vdbEnabled){$requiredPrograms+='paleo_vdb_agent.exe'}
+if($localVdb){$requiredPrograms+='paleo_vdb_local_agent.exe'}
 foreach($required in $requiredPrograms){
     if(-not (Test-Path -LiteralPath (Join-Path $binaryDirectory $required))){throw "Build the required runtime first: $required"}
 }
@@ -147,6 +149,23 @@ if($vdbEnabled){
     $versionLine=Select-String -LiteralPath $cache -Pattern '^CMAKE_PROJECT_VERSION:STATIC=(.+)$'
     if(-not $versionLine){throw 'The SDK build has no project version.'}
     $manifest=[ordered]@{component='vdb_exchange';sdkVersion=$versionLine.Matches[0].Groups[1].Value;workstationProtocol=1;agent='paleo_vdb_agent.exe';sha256=[ordered]@{}}
+    if($localVdb){
+        $runtimeSource=Join-Path $binaryDirectory 'vdb-simulator'
+        $inventory=Get-Content -LiteralPath (Join-Path $runtimeSource 'desktop-runtime.json') -Raw -Encoding utf8 | ConvertFrom-Json
+        if($inventory.formatVersion -ne 1 -or -not $inventory.simulatorVersion -or 'open_window.py' -notin $inventory.files){
+            throw 'The build does not contain the expected standalone simulator runtime.'
+        }
+        $localFiles=@($inventory.files)+@('desktop-runtime.json','workstation-models.json')
+        $runtimeOutput=Join-Path $OutputDirectory 'vdb-simulator'
+        New-Item -ItemType Directory -Path $runtimeOutput | Out-Null
+        foreach($name in $localFiles){
+            if($name -notmatch '^[a-zA-Z0-9_-]+\.(py|json)$'){throw "Unexpected simulator runtime member: $name"}
+            Copy-Item -LiteralPath (Join-Path $runtimeSource $name) -Destination $runtimeOutput
+            $manifest.sha256["vdb-simulator/$name"]=(Get-FileHash -LiteralPath (Join-Path $runtimeOutput $name) -Algorithm SHA256).Hash
+        }
+        $manifest.localSimulator=[ordered]@{version=$inventory.simulatorVersion;agent='paleo_vdb_local_agent.exe';models='vdb-simulator/workstation-models.json'}
+        $manifest.sha256['paleo_vdb_local_agent.exe']=(Get-FileHash -LiteralPath (Join-Path $OutputDirectory 'paleo_vdb_local_agent.exe') -Algorithm SHA256).Hash
+    }
     foreach($file in @('paleo_vdb_agent.exe','paleo_data_snapshot_worker.exe',"Qt6Network$suffix.dll","tls/qschannelbackend$suffix.dll","sqldrivers/qsqlite$suffix.dll")){
         $manifest.sha256[$file]=(Get-FileHash -LiteralPath (Join-Path $OutputDirectory $file) -Algorithm SHA256).Hash
     }

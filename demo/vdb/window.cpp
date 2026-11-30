@@ -143,11 +143,11 @@ private:
         }
         probe_->setEnabled(false);result_->setPlainText(QStringLiteral("正在验证工作站代理和授权数据集…"));
         QPointer<WorkstationDialog> view(this);
-        auto* thread=QThread::create([s,view,channel=options_.channel,agentPath=options_.agentPath]{
+        auto* thread=QThread::create([s,view,channel=options_.channel,agentPath=options_.agentPath,simulator=options_.simulatorAgent]{
             QStringList lines;
             try{
                 WorkstationClient client(channel);
-                auto agent=client.startAgent(agentPath);
+                auto agent=client.startAgent(agentPath,simulator);
                 lines<<QStringLiteral("后台进程 %1，通信协议 %2").arg(agent.processId).arg(agent.protocolMajor);
                 const auto report=client.inspectConnection(s);
                 if(report.helperVerified)lines<<QStringLiteral("本机代理已返回匹配本软件与目标环境的会话。");
@@ -175,10 +175,13 @@ private:
     }
 };
 }
+QDialog* createVdbWorkstation(QWidget* parent,const QString& projectPath,VdbWindowOptions options){
+    return new WorkstationDialog(parent,projectPath,std::move(options));
+}
 QDialog* showVdbWorkstation(QWidget* parent,const QString& projectPath,VdbWindowOptions options){
-    if(auto* old=parent?parent->findChild<QDialog*>("vdbWorkstationWindow"):nullptr){
+    if(auto* old=parent?parent->findChild<QDialog*>("vdbWorkstationWindow",Qt::FindDirectChildrenOnly):nullptr){
         if(old->property("projectPath")==projectPath && old->isVisible()){old->raise();old->activateWindow();return old;}
         old->close();
     }
-    auto* window=new WorkstationDialog(parent,projectPath,std::move(options));window->show();return window;
+    auto* window=createVdbWorkstation(parent,projectPath,std::move(options));window->show();return window;
 }

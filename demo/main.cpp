@@ -2,6 +2,9 @@
 #ifdef PDS_ENABLE_VDB_WINDOW
 #include "vdb/window.h"
 #endif
+#ifdef PDS_ENABLE_LOCAL_VDB_WINDOW
+#include "vdb/local_session.h"
+#endif
 #include "apidemo.h"
 #include <QApplication>
 #include <QCommandLineParser>
@@ -48,7 +51,10 @@ int main(int argc,char** argv){
     parser.addOption({"export-result",QStringLiteral("保存本次真实返回结果的 JSON 摘要"),"json"});
     parser.addOption({"tutorial-case",QStringLiteral("打开使用案例：0入门 / 1目录 / 2到9对应案例01到08"),"index"});
     parser.process(app);
-#ifdef PDS_ENABLE_VDB_WINDOW
+#ifdef PDS_ENABLE_LOCAL_VDB_WINDOW
+    MainWindow window(nullptr,[](QWidget* parent,const QString& project){return showVdbWorkstation(parent,project);},
+                      [](QWidget* parent,const QString& project){return openInstalledLocalVdb(parent,project);});
+#elif defined(PDS_ENABLE_VDB_WINDOW)
     MainWindow window(nullptr,[](QWidget* parent,const QString& project){return showVdbWorkstation(parent,project);});
 #else
     MainWindow window;

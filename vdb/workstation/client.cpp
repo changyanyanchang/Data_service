@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QSettings>
 #include <QThread>
 #include <QUuid>
@@ -82,6 +83,17 @@ void WorkstationClient::setStartAtLogin(bool enabled,const std::string& executab
 #endif
 }
 AgentStatus WorkstationClient::startAgent(const std::string& executable) const {
+    return startAgent(executable,std::nullopt);
+}
+AgentStatus WorkstationClient::startAgent(const std::string& executable,const std::optional<SimulatorAgentPorts>& simulator) const {
+    if(simulator){
+        auto usable=[](unsigned short p){return p>=1024 && p!=9876;};
+        const QFileInfo anchor(QString::fromStdString(simulator->trustAnchor));
+        if(!channel_.starts_with("sim-") || QFileInfo(QString::fromStdString(executable)).completeBaseName()!="paleo_vdb_local_agent" ||
+           !usable(simulator->helper) || !usable(simulator->api) || simulator->helper==simulator->api ||
+           !anchor.isAbsolute() || !anchor.isFile())
+            throw TransportError(TransportFailure::Configuration,"Invalid simulator agent configuration");
+    }
     const auto lookup=[&]{
         if(executable.empty())return status();
         const auto data=ipc::call(channel_,"status",{},2000);
@@ -91,6 +103,8 @@ AgentStatus WorkstationClient::startAgent(const std::string& executable) const {
         // production client, while requiring an exact binary match for alternatives.
         if(reported.isEmpty()?requested.completeBaseName()!="paleo_vdb_agent":QFileInfo(reported)!=requested)
             throw TransportError(TransportFailure::Configuration,"This channel is owned by a different workstation executable");
+        if(simulator && (data.value("localHelperPort").toInt()!=simulator->helper || data.value("localApiPort").toInt()!=simulator->api))
+            throw TransportError(TransportFailure::Configuration,"The running simulator agent uses different loopback ports");
         return AgentStatus{ipc::majorVersion,data.value("processId").toInteger()};
     };
     try{return lookup();}catch(const TransportError& e){if(e.kind()!=TransportFailure::Network)throw;}
@@ -104,6 +118,14 @@ AgentStatus WorkstationClient::startAgent(const std::string& executable) const {
     QFileInfo info(path);
     if(!info.isAbsolute() || !info.isFile())throw TransportError(TransportFailure::Configuration,"Installed VDB agent executable is missing");
     QProcess process;
+    if(simulator){
+        auto env=QProcessEnvironment::systemEnvironment();
+        env.insert("PALEO_VDB_SIM_HELPER_PORT",QString::number(simulator->helper));
+        env.insert("PALEO_VDB_SIM_API_PORT",QString::number(simulator->api));
+        env.insert("PALEO_VDB_SIM_CA",QString::fromStdString(simulator->trustAnchor));
+        env.remove("PALEO_VDB_SIM_ISSUER");
+        process.setProcessEnvironment(env);
+    }
     process.setProgram(info.absoluteFilePath());
     if(!channel_.empty())process.setArguments({"--channel",QString::fromStdString(channel_)});
     process.setWorkingDirectory(info.absolutePath());
