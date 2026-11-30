@@ -188,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
             require(q["upload"] in ("true","false"),"upload direction must be explicit")
             if q.get("packageId",PACKAGE)!=PACKAGE or q.get("relatedSoftwareId","sim-receiver")!="sim-receiver":
                 return []
-            return platform.models()
+            return platform.models("upload" if q["upload"] == "true" else "download")
         if (method,ep)==("GET","/exchange/packageNameList"):
             shape(q,("current","size"),("software","creator"))
             rows=[{"id":PACKAGE,"packageName":"Synthetic scene input","software":SOFTWARE,"creator":"sim-user"}]

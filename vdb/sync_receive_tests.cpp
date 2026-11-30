@@ -100,6 +100,18 @@ void binaryRoundtrip(bool las){
         target.memberNames={"confirmed.las"};
     }
     checked(jobs.confirm("freeze",rev.revisionId,target,job,error),error);
+    {
+        auto audit=QSqlDatabase::addDatabase("QSQLITE","receipt-publication-audit");
+        audit.setDatabaseName(QString::fromStdString(path)+"/data.sqlite");
+        audit.setConnectOptions("QSQLITE_OPEN_READONLY");
+        demand(audit.open(),"Open published journal for independent verification");
+        QSqlQuery batch(audit);
+        batch.prepare("SELECT clean,lease_renewals FROM vdb_exchange_publication_journal WHERE revision=?");
+        batch.addBindValue(rev.revisionId);
+        demand(batch.exec() && batch.next() && batch.value(0).toInt()==1 && batch.value(1).toLongLong()>=1,
+               "a real fenced lease renewal must preserve clean publication evidence");
+    }
+    QSqlDatabase::removeDatabase("receipt-publication-audit");
     demand(job.files.size()==1 && job.files.front().sha256==digest && job.files.front().bytes==payload.size() &&
         job.files.front().name==(las?"confirmed.las":"traces.sgy"),"Frozen original changed");
     QFile file(QString::fromStdString(path)+"/"+QString::fromStdString(job.files.front().storedPath));

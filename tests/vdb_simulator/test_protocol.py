@@ -10,7 +10,8 @@ from contextlib import closing
 from pathlib import Path
 
 from acceptance import LocalPeer, start_server
-from fixtures import seed_resources
+from fixtures import group_resources, seed_resources
+from group_expectations import GROUPS
 from server import PREFIX
 from store import PACKAGE, PROJECT, SCENARIO, SCENE_BATCH, SOFTWARE, VERSION
 
@@ -82,14 +83,27 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(request(self.api,"GET",PREFIX+"/basic/sourceList")[0],401)
         self.control("GET","/resource/modelResources",ok=False)
         datasets=self.control("GET","/resource/modelResources?upload=false&packageId="+PACKAGE)
-        self.assertEqual(len(datasets),3)
+        self.assertEqual({m["typeCode"] for m in datasets},
+                         {g["code"] for g in GROUPS if g["kind"]=="dataset" and g["download"] in ("JSON","LAS","SEG-Y")})
+        uploads=self.control("GET","/resource/modelResources?upload=true&relatedSoftwareId=sim-receiver")
+        self.assertEqual({m["typeCode"] for m in uploads},
+                         {g["code"] for g in GROUPS if g["kind"]=="dataset" and g["upload"] in ("JSON","原始 LAS","原始 SEG-Y")})
         self.control("POST","/exchange/getResourceList",{"types":"sim-strata"},ok=False)
-        ids=["90071992547409931","90071992547409932","90071992547409933","90071992547409934"]
-        types=["sim-strata","sim-logs","sim-seismic","sim-strata"]
+        available=seed_resources()
+        scene_codes={g["code"] for g in GROUPS if g["kind"]=="dataset" and g["scene"] in ("JSON","LAS","SEG-Y")}
+        scene=[s for s in available if s["typeCode"] in scene_codes]
+        for s in available:
+            if s["typeCode"] in scene_codes:
+                continue
+            with self.assertRaisesRegex(RuntimeError,"scene push"):
+                self.receiver.call("POST","/exchangeResource/oioToSoftware",
+                    {"scenarioId":SCENARIO,"dataSource":"sim-source","dtoList":[{"id":s["resourceId"],"typeId":s["typeId"]}]})
+        batch="/pushDataMsg/resourceList?pushDataBachId="+SCENE_BATCH
+        self.assertEqual(self.receiver.call("POST",batch),[])
         self.assertTrue(self.receiver.call("POST","/exchangeResource/oioToSoftware",
-            {"scenarioId":SCENARIO,"dataSource":"sim-source","dtoList":[{"id":i,"typeId":t} for i,t in zip(ids,types)]}))
-        self.assertEqual(len(self.receiver.call("POST","/pushDataMsg/resourceList?pushDataBachId="+SCENE_BATCH)),4)
-        for fixture in seed_resources():
+            {"scenarioId":SCENARIO,"dataSource":"sim-source","dtoList":[{"id":s["resourceId"],"typeId":s["typeId"]} for s in scene]}))
+        self.assertCountEqual([row["resourceId"] for row in self.receiver.call("POST",batch)],[s["resourceId"] for s in scene])
+        for fixture in available:
             query={"bot":fixture["bot"],"bos":[fixture["bo"]],"current":1,"size":5,"types":[fixture["typeId"]],
                    "packageId":PACKAGE,"projectId":PROJECT}
             visible=self.control("POST","/exchange/getResourceList",query)
@@ -177,6 +191,47 @@ class ProtocolTest(unittest.TestCase):
         self.assertNotIn("Content-Disposition",headers)
         self.assertEqual(json.loads(raw)["code"],1)
 
+    def test_matrix_receiver_and_direction_limits(self):
+        expected={g["code"] for g in GROUPS if g["kind"]=="dataset" and g["upload"] in ("JSON","原始 LAS","原始 SEG-Y")}
+        submitted=[]
+        by_resource={}
+        for seed in group_resources():
+            fid=self.multipart("/exchange/uploadFile",[("fileContent",seed["fileName"],seed["content"])])
+            rid="received-"+seed["typeCode"]
+            row={k:seed[k] for k in ("bo","bot","typeId","resourceName")}
+            row.update(resourceId=rid,fileIds=fid)
+            if seed["typeCode"] in expected:
+                submitted.append(row)
+                by_resource[rid]=seed
+            else:
+                self.control("POST","/exchange/saveResourceList",{"resourceList":[row]},ok=False)
+        for unknown in ("sim-vdb-504","sim-drilling-basics","sim-facies-evidence","sim-exchange-metadata"):
+            self.control("POST","/exchange/saveResourceList",
+                         {"resourceList":[{**submitted[0],"typeId":unknown}]},ok=False)
+        self.assertEqual(len(by_resource),19)
+        with self.assertRaises((json.JSONDecodeError,http.client.IncompleteRead)):
+            self.control("POST","/exchange/saveResourceList",{"resourceList":submitted,"receivers":["sim-reader"]})
+        with closing(sqlite3.connect(self.root/"platform"/"simulator.sqlite")) as db:
+            ids=[r[0] for r in db.execute("SELECT id FROM logs WHERE direction='up'")]
+        self.assertEqual(len(ids),19)
+        for step in ("WAIT","PROCESS","SUCCESS"):
+            status=self.control("POST","/exchange/getDownloadStatus",ids)
+            self.assertEqual([(r["resourceId"],r.get("errMsg")) for r in status if r["statusCode"]!=step],[])
+        packages=self.receiver.call("GET","/exchange/searchAllPackageList?current=1&size=30&software="+SOFTWARE)
+        self.assertEqual(packages["total"],1)
+        rows=self.receiver.call("GET","/exchange/getResourceListBySynergistic?current=1&size=30&packageId="
+                                +packages["records"][0]["id"])
+        self.assertCountEqual([r["id"] for r in rows["records"]],by_resource)
+        for row in rows["records"]:
+            reference=by_resource[row["id"]]
+            with self.subTest(group=row["typeCode"]):
+                self.assertEqual((row["typeCode"],row["bo"],row["bot"]),
+                                 (reference["typeCode"],reference["bo"],reference["bot"]))
+                source=self.receiver.call("GET","/exchange/downloadFile/"+row["vdbFileId"],raw=True)
+                self.assertEqual(hashlib.sha256(source).hexdigest(),reference["sha256"])
+                if reference["dataType"]=="json":
+                    self.assertEqual(json.loads(source),json.loads(reference["content"]))
+
     def test_conversion_errors_and_receiver_roundtrip(self):
         seeds=seed_resources()[:3]
         cases=[(s,s["content"],"") for s in seeds]
@@ -189,6 +244,21 @@ class ProtocolTest(unittest.TestCase):
             (seeds[2],seeds[2]["content"][:-1],"SoftFileParseError"),
             (seeds[2],b"not SEG-Y","SoftFileParseError"),
         ])
+        matrix={s["typeCode"]:s for s in group_resources()}
+        # A02 precision, typed integers, case-sensitive fields, required fields
+        # and the local registered date pattern are independent contract gates.
+        for code,changes,error in [
+            ("VDB_8",{"Porosity":17.25},"SoftDataFormatError"),
+            ("VDB_1",{"Spud_Date":"2021-02-29"},"SoftDataFormatError"),
+            ("VDB_4",{"incl":1.0},"SoftDataFormatError"),
+            ("VDB_7",{"Coring_Times":True},"SoftDataFormatError"),
+            ("VDB_303",{"Index":1.25},"SoftDataFormatError"),
+            ("VDB_17",{"Facies_Name":None},"ItemValueNUllError"),
+        ]:
+            seed=matrix[code]
+            records=json.loads(seed["content"])
+            records[0].update(changes)
+            cases.append((seed,json.dumps(records).encode(),error))
         submitted=[]
         expected={}
         accepted_originals={}

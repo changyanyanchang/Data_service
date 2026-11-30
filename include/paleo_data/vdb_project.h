@@ -2,10 +2,12 @@
 
 #include "paleo_data/vdb_codec.h"
 #include "paleo_data/wellbore_identity.h"
+#include <cstdint>
 
 namespace paleo::data {
 
 class DataService;
+namespace vdb { class WorkstationSync; }
 
 // Site-specific registration, supplied by the host. Download and upload model
 // layouts may differ. Changing a registration creates a new immutable binding.
@@ -82,6 +84,9 @@ public:
                              std::string& error);
 
 private:
+    friend class vdb::WorkstationSync;
+    bool receiveWithLease(const VdbResourceInput& resource,VdbPublication& result,std::string& error,
+                          const CancelCheck& poll,const std::uint64_t* verifiedRenewals);
     DataService& service_;
 };
 } // namespace paleo::data

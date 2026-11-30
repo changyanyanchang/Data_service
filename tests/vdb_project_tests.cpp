@@ -1,6 +1,7 @@
 #include "paleo_data/vdb_project.h"
 #include "paleo_data/vdb_jobs.h"
 #include "paleo_data/service.h"
+#include "store/project_store.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
@@ -137,6 +138,115 @@ void run(){
         check(!DataService::restoreVdbProject(bundle,tmp.filePath("missing").toStdString(),e) && !QFileInfo::exists(tmp.filePath("missing")),
             "missing referenced original prevents restoration");
     }
+    phase="distinguish neighboring managed projections from native edits";
+    auto sampleBinding=b;sampleBinding.id="neighbouring-samples";sampleBinding.typeId="sample-type";
+    sampleBinding.downloadModel.typeCode="VDB_11";sampleBinding.uploadModel=sampleBinding.downloadModel;
+    check(p.bind(sampleBinding,e),e);
+    const auto samplesFile=tmp.filePath("samples.json");
+    store(samplesFile,R"([{"Well_Name":"SYNTH","Wellbore_Name":"SIDE","MD":142.5,"Sample_No":"A","Porosity":12.5}])");
+    auto neighboring=in;neighboring.bindingId=sampleBinding.id;neighboring.resourceId="sample-A";
+    neighboring.files={{"samples.json","sample-file","sample-log",samplesFile.toStdString(),{},VdbFileFormat::Json,{{wellId,"side"}}}};
+    check(p.receive(neighboring,repeated,e)&&!repeated.conflict,e);
+    VdbRevision sampleA;
+    check(p.revision(repeated.revisionId,sampleA,e)&&sampleA.members.size()==1,e);
+    target.localResourceId="unchanged-original";VdbJob approved;
+    check(live.confirm("permitted-after-neighbour",current.currentRevisionId,target,approved,e),e);
+    std::vector<WellboreObjectRef> owned;
+    check(db.listWellboreObjects({wellId,"side"},WellboreObjectKind::IntervalTrack,0,64,owned,e),e);
+    const auto native=std::find_if(owned.begin(),owned.end(),[&](const auto& tr){return tr.sourceId==current.members[0].sourceId;});
+    check(native!=owned.end(),"current interval ownership missing");
+    std::vector<IntervalRecord> intervals;check(db.readIntervals(native->id,Missing,Missing,intervals,e)&&intervals.size()==1,e);
+    intervals[0].value.topDepth=118;check(db.saveInterval(native->id,intervals.front(),e),e);
+    neighboring.resourceId="sample-B";check(p.receive(neighboring,repeated,e)&&!repeated.conflict,e);
+    target.localResourceId="requires-manual-review";
+    check(!live.confirm("refuse-native-edit",current.currentRevisionId,target,approved,e)&&e=="VdbNativeEditNeedsReview",
+        "a later independent VDB resource masked a real native interval edit");
+
+    phase="preserve changes to an automatically selected project coordinate system";
+    target.bindingId=sampleBinding.id;
+    const auto beforeCrs=repeated.revisionId;
+    {
+        // Stage a declared CRS on another source, independently of this
+        // projection. The next normal VDB receipt will recalculate project CRS.
+        detail::ProjectStore staged;
+        check(staged.open(QString::fromStdString(root),false,{},e),e);
+        check(staged.saveCoordinateSystemCandidate(sampleA.members.front().sourceId,"source",1,"EPSG:32649","m",e),e);
+        staged.close();
+    }
+    check(db.projectCrs()!="EPSG:32649","fixture already uses the new automatic CRS");
+    target.localResourceId="before-automatic-crs";
+    check(live.confirm("before-automatic-crs",beforeCrs,target,approved,e),e);
+    neighboring.resourceId="sample-with-automatic-crs";
+    check(p.receive(neighboring,repeated,e)&&!repeated.conflict&&db.projectCrs()=="EPSG:32649",e);
+    target.localResourceId="after-automatic-crs";
+    check(!live.confirm("after-automatic-crs",beforeCrs,target,approved,e)&&e=="VdbNativeEditNeedsReview",
+          "automatically changing the coordinate system of older projections was ignored");
+
+    phase="distinguish a host edit committed inside a neighboring publication";
+    const auto protectedRevision=repeated.revisionId;
+    target.localResourceId="sample-before-host-edit";
+    check(live.confirm("sample-before-host-edit",protectedRevision,target,approved,e),e);
+    const auto samplesAfter=[&](long long cursor){
+        std::vector<WellboreObjectRef> rows;
+        std::string error;
+        check(db.listWellboreObjects({wellId,"side"},WellboreObjectKind::SampleTable,cursor,64,rows,error),error);
+        return rows;
+    };
+    const auto existing=samplesAfter(0);
+    check(!existing.empty(),"fixture must have a published sample table");
+    const auto cursor=existing.back().id;
+    ModelChangeHead before,after;
+    check(db.readModelChangeHead(before,e),e);
+    bool hostChangedCrs=false;
+    const auto hostCallback=[&]{
+        // Same-connection reads see the new table before the publication commits.
+        if(!hostChangedCrs && !samplesAfter(cursor).empty()){
+            std::string error;
+            check(db.setProjectCrs("EPSG:4267","deg",error),error);
+            hostChangedCrs=true;
+        }
+        return false;
+    };
+    neighboring.resourceId="sample-with-host-edit";
+    check(p.receive(neighboring,repeated,e,hostCallback)&&!repeated.conflict,e);
+    check(hostChangedCrs && db.projectCrs()=="EPSG:4267","manual change must be durable");
+    check(db.readModelChangeHead(after,e) && after.generation==before.generation
+          && after.sequence==before.sequence+1,"expected one joint model change batch");
+    target.localResourceId="sample-after-host-edit";
+    check(!live.confirm("sample-after-host-edit",protectedRevision,target,approved,e)&&e=="VdbNativeEditNeedsReview",
+          "a neighbor publication masked a real CRS edit in its own transaction");
+    target.localResourceId="mixed-birth";
+    check(!live.confirm("mixed-birth",repeated.revisionId,target,approved,e)&&e=="VdbNativeEditNeedsReview",
+          "the new member silently inherited a mixed transaction as a clean baseline");
+
+    phase="keep the freeze transaction outside host callbacks";
+    neighboring.resourceId="sample-after-mixed";
+    check(p.receive(neighboring,repeated,e)&&!repeated.conflict,e);
+    target.localResourceId="callback-freeze";
+    bool sawCallback=false;
+    const auto checkPendingJobs=[&]{
+        sawCallback=true;
+        std::vector<VdbJob> jobs;
+        std::string error;
+        check(live.list(0,128,jobs,error),error);
+        check(std::none_of(jobs.begin(),jobs.end(),[](const auto& job){return job.commandId=="callback-freeze";}),
+              "host callback observed an uncommitted frozen job");
+        return false;
+    };
+    check(live.confirm("callback-freeze",repeated.revisionId,target,approved,e,checkPendingJobs)&&sawCallback,e);
+
+    phase="protect inactive and unknown projection history";
+    VdbRevision retired;
+    check(p.revision(repeated.revisionId,retired,e)&&retired.members.size()==1,e);
+    check(db.deleteData("source",retired.members.front().sourceId,e),e);
+    check(!live.confirm("retired-source",retired.revisionId,target,approved,e)&&e=="VdbNativeEditNeedsReview",
+          "a retired source was accepted");
+    neighboring.resourceId="sample-before-generation-fork";
+    check(p.receive(neighboring,repeated,e)&&!repeated.conflict,e);
+    check(live.confirm("before-generation-fork",repeated.revisionId,target,approved,e),e);
+    check(db.readModelChangeHead(before,e)&&db.forkModelGeneration(before,after,e)&&before.generation!=after.generation,e);
+    check(!live.confirm("after-generation-fork",repeated.revisionId,target,approved,e)&&e=="VdbNativeEditNeedsReview",
+          "an unknown projection history was accepted");
 }
 }
 int main(int argc,char** argv){

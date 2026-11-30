@@ -30,7 +30,7 @@ class LocalPeer:
         self.port=port
         self.ticket=""
 
-    def call(self, method, path, value=None, *, raw=False, headers=None):
+    def call(self, method, path, value=None, *, raw=False, headers=None, expect_rejection=False):
         # Direct loopback socket; neither HTTP proxies nor redirects are followed.
         with closing(http.client.HTTPConnection("127.0.0.1",self.port,timeout=20)) as client:
             h=dict(headers or {})
@@ -48,6 +48,10 @@ class LocalPeer:
                 check(reply.getheader("Content-Disposition"),"missing file disposition")
                 return data
             result=json.loads(data)
+            if expect_rejection:
+                check(type(result.get("code")) is int and result["code"] != 0,
+                      f"{path}: expected a VDB business rejection")
+                return result.get("msg", "")
             check(type(result.get("code")) is int and result["code"]==0,
                   f"{path}: {result.get('msg','invalid envelope')}")
             return result["data"]
@@ -58,11 +62,13 @@ class LocalPeer:
             headers={"Authorization":"Bearer "+LOCAL_PLATFORM_SESSION})
 
 
-def start_server(tmp, helper_port, api_port):
+def start_server(tmp, helper_port, api_port, *, lose_first_submit_reply=True):
     ready=tmp/"ready.json"
     command=[sys.executable,"-B",str(Path(__file__).with_name("server.py")),"--state",str(tmp/"platform"),
              "--helper-port",str(helper_port),"--port",str(api_port),"--ready-file",str(ready),
-             "--wait-for-scene","--lose-first-submit-reply"]
+             "--wait-for-scene"]
+    if lose_first_submit_reply:
+        command.append("--lose-first-submit-reply")
     server=subprocess.Popen(command,stdout=subprocess.DEVNULL)
     try:
         for _ in range(200):

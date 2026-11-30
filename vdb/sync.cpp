@@ -289,12 +289,18 @@ bool WorkstationSync::receiveStep(long long id,const std::vector<WellboreRef>& o
     // The hashing and parsing loops call the same heartbeat outside that event loop.
     const QVariantList fence{id,owner,generation};
     bool lost=false;
+    bool publishing=false;
+    std::uint64_t publicationRenewals=0;
     QElapsedTimer clock;clock.start();
     auto renew=[&]{
-        if(lost || clock.elapsed()<20000)return lost;
+        const bool inPublication=publishing && st.journalTransaction;
+        // Refresh at the publication boundary as well as every twenty seconds.
+        // The private counter certifies only the single, fenced inbox row.
+        if(lost || (clock.elapsed()<20000 && !(inPublication && publicationRenewals==0)))return lost;
         std::string localError;
         lost=!fencedUpdate(st,"UPDATE vdb_exchange_inbox SET lease_end=unixepoch()+90 WHERE id=? AND owner=? AND generation=? AND lease_end>unixepoch()",
                            fence,localError);
+        if(!lost && inPublication)++publicationRenewals;
         clock.restart();return lost;
     };
     QTimer timer;timer.setInterval(21000);
@@ -373,7 +379,8 @@ bool WorkstationSync::receiveStep(long long id,const std::vector<WellboreRef>& o
         input.files.push_back({name,task.fileId,task.logId,s(st.absolutePath(path)),s(sha),fmt,owners});
         input.files.back().generatedMemberName=generated;
         VdbPublication result;
-        if(VdbProject(service_).receive(input,result,error,renew))return true;
+        publishing=true;
+        if(VdbProject(service_).receiveWithLease(input,result,error,renew,&publicationRenewals))return true;
         if(error.starts_with("VdbWellboreBinding") || error=="Unknown wellbore target" ||
            error=="Invalid wellbore target" || error=="Source UWI does not match bound well")
             return failure(error,"needs-owner",false);

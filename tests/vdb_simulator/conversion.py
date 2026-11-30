@@ -1,10 +1,18 @@
-"""Independent content checks for the three exchange formats registered by the local platform."""
+"""Validate the synthetic platform's registered A02 JSON, LAS and SEG-Y exchange models."""
 import json
 import math
 import re
 import struct
 from decimal import Decimal, InvalidOperation
+from datetime import date
+from functools import partial
 from io import StringIO
+from pathlib import Path
+
+# A02 column C followed by [wire type, decimal places, required]. Only these
+# structural declarations are imported from the 19 enabled worksheets. The
+# synthetic records and the native application's catalog are independent.
+STANDARD = json.loads(Path(__file__).with_name("standard_json_fields.json").read_text(encoding="utf-8"))
 
 
 class ConversionFailure(Exception):
@@ -25,12 +33,12 @@ def unique_fields(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
-            malformed("Duplicate strata JSON property")
+            malformed("Duplicate exchange JSON property")
         result[key] = value
     return result
 
 
-def _strata_objects(stream):
+def _json_records(stream):
     # Parse one array element at a time, even when the entire array is on one line.
     characters = (c for block in iter(lambda: stream.read(65536), "") for c in block)
 
@@ -38,7 +46,7 @@ def _strata_objects(stream):
         return next((c for c in characters if c not in " \n\r\t"), "")
 
     if token() != "[":
-        wrong_format("Registered strata exchange expects a JSON record array")
+        wrong_format("Registered exchange model expects a JSON record array")
     first = token()
     while first == "{":
         # Keep only one record, independent of the number of wells or rows in the file.
@@ -63,37 +71,69 @@ def _strata_objects(stream):
                 if not depth:
                     break
         else:
-            malformed("Incomplete strata JSON record")
+            malformed("Incomplete exchange JSON record")
         try:
-            item = json.loads(record.getvalue(), parse_float=Decimal, parse_int=Decimal,
+            item = json.loads(record.getvalue(), parse_float=Decimal,
                               object_pairs_hook=unique_fields, parse_constant=lambda _: malformed("Invalid JSON number"))
         except (InvalidOperation, ValueError, RecursionError):
-            malformed("Invalid strata JSON record")
+            malformed("Invalid exchange JSON record")
         yield item
         separator = token()
         if separator == "]" and not token():
             return
         if separator != ",":
-            malformed("Invalid strata JSON array delimiter")
+            malformed("Invalid exchange JSON array delimiter")
         first = token()
-    wrong_format("Expected a nonempty array of strata records")
+    wrong_format("Expected a nonempty array of exchange records")
 
 
-def validate_strata(path):
-    # A02 井分层 rows 4–22. Unregistered or optional attributes are preserved
-    # by the transfer; their presence does not invalidate the six required fields.
-    strings = ("Well_Name", "Strata_Name", "STRATA_LEVEL")
-    numbers = ("Bottom_MD", "Longitude", "Latitude")
+def validate_json_file(path, *, code):
+    schema = STANDARD[code]
+    required = {name for name, (_, _, needed) in schema.items() if needed}
     with path.open(encoding="utf-8-sig") as stream:
-        for item in _strata_objects(stream):
-            for key in strings + numbers:
-                value = item.get(key)
+        for item in _json_records(stream):
+            # A01 井分层!L27 and A02 井分层!C8 describe the same top measured depth.
+            if code == "VDB_3" and "Top_MD" in item:
+                top = item.pop("Top_MD")
+                if "MD" in item and (type(top) not in (int, Decimal) or
+                                     type(item["MD"]) not in (int, Decimal) or item["MD"] != top):
+                    wrong_format("Conflicting strata top-depth aliases")
+                item["MD"] = top
+            for name in required:
+                value = item.get(name)
                 if value is None or (isinstance(value, str) and not value.strip()):
-                    raise ConversionFailure("ItemValueNUllError", "Missing required strata field " + key)
-                if key in strings and not isinstance(value, str):
-                    wrong_format("Expected text for strata field " + key)
-                if key in numbers and not (isinstance(value, Decimal) and value.is_finite()):
-                    wrong_format("Expected a finite number for strata field " + key)
+                    raise ConversionFailure("ItemValueNUllError", "Missing required " + code + " field " + name)
+            for name, value in item.items():
+                if name not in schema:
+                    wrong_format("Unregistered field for " + code)
+                if value is None:
+                    continue
+                kind, places, _ = schema[name]
+                if code == "VDB_17" and name in ("Facies_Code", "Description"):
+                    kind = "string"  # A01 rows 159–160 fill these untyped A02 cells.
+                if kind.lower() == "string":
+                    valid = isinstance(value, str)
+                elif kind == "date":
+                    valid = isinstance(value, str) and bool(re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value))
+                    if valid:
+                        try:
+                            date.fromisoformat(value)
+                        except ValueError:
+                            valid = False
+                elif kind == "int":
+                    valid = type(value) is int
+                elif kind in ("double", "decimal"):
+                    valid = type(value) in (int, Decimal)
+                    if valid and places is not None and isinstance(value, Decimal):
+                        digits = value.as_tuple()
+                        trailing = len(digits.digits) - len("".join(map(str,digits.digits)).rstrip("0"))
+                        valid = value.is_zero() or digits.exponent + trailing >= -places
+                else:
+                    # A02 leaves the wire type undefined for certain optional
+                    # cells (e.g. depth horizon Inline). Preserve scalar semantics.
+                    valid = type(value) in (str, int, Decimal, bool)
+                if not valid:
+                    wrong_format("Invalid " + code + " field " + name)
 
 
 def validate_las(path):
@@ -186,4 +226,5 @@ def validate_segy(path):
             malformed("Missing SEG-Y traces")
 
 
-VALIDATORS = {"sim-strata": validate_strata, "sim-logs": validate_las, "sim-seismic": validate_segy}
+VALIDATORS = {code: partial(validate_json_file, code=code) for code in STANDARD}
+VALIDATORS.update(VDB_5=validate_las, VDB_2067=validate_segy)

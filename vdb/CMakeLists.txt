@@ -78,10 +78,19 @@ if(PDS_BUILD_TESTS)
   add_dependencies(vdb_simulator_e2e paleo_vdb_local_agent)
   find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
   set(_vdb_simulator_tests "${CMAKE_CURRENT_SOURCE_DIR}/../tests/vdb_simulator")
+  paleo_add_vdb_test_binary(vdb_test_field_matrix ../examples/vdb_workstation/field_catalog.cpp)
+  add_test(NAME vdb_attachment_field_matrix COMMAND "${Python3_EXECUTABLE}" -B
+    "${_vdb_simulator_tests}/group_expectations.py" --exporter "$<TARGET_FILE:vdb_test_field_matrix>")
   add_test(NAME vdb_simulator_e2e_contract COMMAND "${Python3_EXECUTABLE}" -B
     "${_vdb_simulator_tests}/acceptance.py" --driver "$<TARGET_FILE:vdb_simulator_e2e>"
     --agent "$<TARGET_FILE:paleo_vdb_local_agent>" --helper-port 0 --port 0)
   set_tests_properties(vdb_simulator_e2e_contract PROPERTIES TIMEOUT 420)
+  paleo_add_vdb_test_binary(vdb_group_acceptance group_acceptance.cpp)
+  add_dependencies(vdb_group_acceptance paleo_vdb_local_agent)
+  add_test(NAME vdb_all_groups_contract COMMAND "${Python3_EXECUTABLE}" -B
+    "${_vdb_simulator_tests}/all_groups.py" --driver "$<TARGET_FILE:vdb_group_acceptance>"
+    --agent "$<TARGET_FILE:paleo_vdb_local_agent>")
+  set_tests_properties(vdb_all_groups_contract PROPERTIES TIMEOUT 900)
   add_test(NAME vdb_simulator_wire_contract COMMAND "${Python3_EXECUTABLE}" -B
     "${_vdb_simulator_tests}/test_protocol.py")
   add_test(NAME vdb_simulator_fixtures COMMAND "${Python3_EXECUTABLE}" -B

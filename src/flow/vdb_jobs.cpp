@@ -128,6 +128,9 @@ bool VdbJobs::confirm(const std::string& cmd,long long ver,const VdbSendOptions&
         VdbAsset f;if(!sealVdbAsset(st,path,m.format,expected,f,e,cancel))return false;
         files.push_back(std::move(f));
     }
+    // Host callbacks may edit this connection. Observe cancellation before
+    // the final check so those edits cannot be hidden in the freeze transaction.
+    if(cancel&&cancel())return fail(e,"cancelled");
     Transaction tx(st,e);if(!tx.active)return false;
     if(!knownCommand(st,cmd,targetJson,ver,job,e))return false;
     if(!job){
@@ -144,7 +147,6 @@ bool VdbJobs::confirm(const std::string& cmd,long long ver,const VdbSendOptions&
                 {job,qint64(i),names.at(qsizetype(i)),f.relativePath,f.sha256,f.bytes},e))return false;
         }
     }
-    if(cancel&&cancel())return fail(e,"cancelled");
     return tx.commit(e)&&get(job,out,e);
 }
 bool VdbJobs::claim(long long id,const std::string& owner,int ttl,VdbJob& out,std::string& e){

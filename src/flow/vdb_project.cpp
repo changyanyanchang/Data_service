@@ -58,10 +58,11 @@ bool projectSource(ProjectStore& st,const VdbResourceInput& r,Member& f,long lon
 }
 bool appendVersion(ProjectStore& st,const VdbResourceInput& r,std::vector<Member>& files,
                    bool edited,long long expected,VdbPublication& result,std::string& error,const CancelCheck& cancelled,
-                   bool holdForReview=false) {
+                   bool holdForReview=false,const std::uint64_t* verifiedRenewals=nullptr) {
     const auto versionKey=(edited?QString::number(expected)+"/":QString())+identity(r,files);
     Transaction tx(st,error);
     if(!tx.active) return false;
+    const auto initialRenewals=verifiedRenewals?*verifiedRenewals:0;
     const auto acknowledge=[&](long long rev,bool held){
         if(!r.inboxId)return true;
         QSqlQuery updated;
@@ -102,16 +103,42 @@ bool appendVersion(ProjectStore& st,const VdbResourceInput& r,std::vector<Member
     if(conflict && !st.exec("INSERT INTO vdb_exchange_review(revision,baseline,stage) VALUES(?,?,'pending')",
                              {rev,accepted?QVariant(accepted):QVariant()},error)) return false;
     if(!conflict && !retireProjection(st,current,error))return false;
+
+    // An embedded host can reenter the service from a cancellation callback.
+    // Count same-connection writes, including SQLite trigger effects, while
+    // host code is executing. Its edits must not inherit VDB-only provenance.
+    bool clean=true;
+    QSqlQuery counter(st.db);
+    CancelCheck poll;
+    if(cancelled){
+        if(!counter.prepare("SELECT total_changes()"))return fail(error,"VdbPublicationJournalUnavailable");
+        const auto changeCount=[&counter]() -> qint64 {
+            const bool read=counter.exec() && counter.next();
+            const auto count=read?counter.value(0).toLongLong():-1;
+            counter.finish();
+            return count;
+        };
+        poll=[&,changeCount]{
+            if(!clean)return cancelled();
+            const auto before=changeCount();
+            const auto renewals=verifiedRenewals?*verifiedRenewals:0;
+            const bool stop=cancelled();
+            const auto after=changeCount();
+            const auto leaseWrites=verifiedRenewals?*verifiedRenewals-renewals:0;
+            clean=before>=0 && after>=before && std::uint64_t(after-before)==leaseWrites;
+            return stop;
+        };
+    }
     for(size_t i=0;i<files.size();++i){
         auto& f=files[i];long long source=0;
-        if(!conflict && !projectSource(st,r,f,rev,source,error,cancelled))return false;
+        if(!conflict && !projectSource(st,r,f,rev,source,error,poll))return false;
         const auto seq=static_cast<int>(i);
         if(!st.exec("INSERT INTO vdb_geo_member(revision_id,seq,member,file_id,log_id,hash,path,bytes,format,owners,source_id,row_count,generated_name,projection_generation,projection_sequence) "
                     "SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,generation,sequence+1 FROM pds_model_state WHERE singleton=1",
                     {rev,seq,q(f.input.member),q(f.input.fileId),q(f.input.logId),f.asset.sha256,f.asset.relativePath,f.asset.bytes,
                      int(f.input.format),vdbOwnersJson(f.input.owners),source?QVariant(source):QVariant(),qint64(f.decoded.records.size()),f.input.generatedMemberName},error))return false;
         for(size_t rec=0;rec<f.decoded.records.size();++rec){
-            if(cancelled && cancelled())return fail(error,"cancelled");
+            if(poll && poll())return fail(error,"cancelled");
             for(const auto& prop:f.decoded.records[rec].properties)
                 if(!st.exec("INSERT INTO vdb_geo_property(revision_id,member_seq,row_seq,wire_code,project_row,value_json) VALUES(?,?,?,?,?,?)",
                     {rev,seq,qint64(rec),q(prop.wireCode),prop.projectRow,q(prop.valueJson)},error))return false;
@@ -119,9 +146,11 @@ bool appendVersion(ProjectStore& st,const VdbResourceInput& r,std::vector<Member
     }
     if(!conflict){
         if(!st.exec("UPDATE vdb_geo_object SET current_rev=?,accepted_remote=? WHERE id=?",
-            {rev,edited?QVariant(accepted):QVariant(rev),obj},error)||!st.updateProjectCoordinateSystem(error))return false;
+            {rev,edited?QVariant(accepted):QVariant(rev),obj},error))return false;
     }
-    if(cancelled && cancelled())return fail(error,"cancelled");
+    if(poll && poll())return fail(error,"cancelled");
+    const auto leaseRenewals=verifiedRenewals?*verifiedRenewals-initialRenewals:0;
+    if(!conflict && !finalizeVdbProjection(st,rev,clean,leaseRenewals,error))return false;
     if(!acknowledge(rev,conflict)||!tx.commit(error))return false;
     result={obj,rev,conflict?current:rev,false,conflict};return true;
 }
@@ -179,6 +208,10 @@ bool VdbProject::binding(const std::string& id,VdbBinding& out,std::string& erro
     error.clear();return loadVdbBinding(service_.impl_->store,id,out,error);
 }
 bool VdbProject::receive(const VdbResourceInput& r,VdbPublication& result,std::string& error,const CancelCheck& cancel){
+    return receiveWithLease(r,result,error,cancel,nullptr);
+}
+bool VdbProject::receiveWithLease(const VdbResourceInput& r,VdbPublication& result,std::string& error,
+                                 const CancelCheck& cancel,const std::uint64_t* verifiedRenewals){
     result={};error.clear();auto& st=service_.impl_->store;VdbBinding b;
     if(st.readOnly)return fail(error,"VdbWritableProjectRequired");
     if(!binding(r.bindingId,b,error))return false;
@@ -186,12 +219,12 @@ bool VdbProject::receive(const VdbResourceInput& r,VdbPublication& result,std::s
        (r.files.size()>1 && b.memberManifestReference.empty()))return fail(error,"VdbResourceBindingInvalid");
     std::vector<Member> fs;
     if(!prepareMembers(st,r,b.downloadModel,fs,error,cancel))return false;
-    if(appendVersion(st,r,fs,false,0,result,error,cancel))return true;
+    if(appendVersion(st,r,fs,false,0,result,error,cancel,false,verifiedRenewals))return true;
     if(!error.starts_with("VdbScientificConflict"))return false;
     // Native validation has rolled back every member. Retain the incoming
     // version for a three-way review when this resource already has a baseline.
     error.clear();
-    return appendVersion(st,r,fs,false,0,result,error,cancel,true);
+    return appendVersion(st,r,fs,false,0,result,error,cancel,true,verifiedRenewals);
 }
 namespace {
 VdbResourceInput inputFromRevision(const VdbRevision& rev,const ProjectStore& st){
@@ -271,7 +304,7 @@ bool VdbProject::adopt(long long expected,long long id,std::string& error){
                     {source,id,qint64(i)},error))return false;
     }
     if(!st.exec("UPDATE vdb_exchange_inbox SET stage='published' WHERE revision=? AND stage='conflict'",{id},error))return false;
-    return st.updateProjectCoordinateSystem(error)&&tx.commit(error);
+    return finalizeVdbProjection(st,id,true,0,error)&&tx.commit(error);
 }
 bool VdbProject::keepLocal(long long expected,long long incoming,const std::string& evidence,std::string& error){
     error.clear();auto& st=service_.impl_->store;

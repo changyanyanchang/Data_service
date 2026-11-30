@@ -4,6 +4,24 @@
 namespace paleo::data::detail {
 namespace {
 constexpr auto schemaVersion = "1";
+bool ensurePublicationEvidence(const ProjectStore& st,std::string& error) {
+    // Older projects have only member sequence numbers. Never backfill a proof
+    // for a historical transaction whose callbacks cannot be observed.
+    return st.exec("CREATE TABLE IF NOT EXISTS vdb_exchange_publication_journal("
+        "revision INTEGER PRIMARY KEY REFERENCES vdb_geo_revision(id),generation TEXT NOT NULL,"
+        "sequence INTEGER NOT NULL,clean INTEGER NOT NULL CHECK(clean IN(0,1)),"
+        "stable_crs INTEGER NOT NULL CHECK(stable_crs IN(0,1)),lease_renewals INTEGER NOT NULL CHECK(lease_renewals>=0),"
+        "UNIQUE(generation,sequence))",
+        {},error);
+}
+bool projectCoordinates(const ProjectStore& st,QStringList& result,std::string& error) {
+    QSqlQuery row;
+    if(!st.exec("SELECT coalesce((SELECT value FROM ds_meta WHERE key='project_crs'),''),"
+                "coalesce((SELECT value FROM ds_meta WHERE key='project_crs_unit'),'')",{},error,&row)
+       || !row.next())return false;
+    result={row.value(0).toString(),row.value(1).toString()};
+    return true;
+}
 bool available(const ProjectStore& st, QString& version, std::string& error) {
     QSqlQuery q;
     if (!st.exec("SELECT value FROM ds_meta WHERE key='vdb_exchange_schema'",{},error,&q)) return false;
@@ -44,11 +62,47 @@ QString vdbOwnersJson(const std::vector<WellboreRef>& owners) {
     return json(a);
 }
 bool vdbProjectionChanged(const ProjectStore& st,long long revision,bool& changed,std::string& error){
+    // Another VDB resource may publish to the same well. Its bounded publication
+    // transaction can invalidate coarse source/store views without editing this
+    // member (e.g. first well header or adding independently owned samples).
+    // Exempt coarse notifications only for a witnessed pure VDB publication.
+    // Mixed, missing or retired evidence cannot override concrete object edits.
+    if(!ensurePublicationEvidence(st,error))return false;
     QSqlQuery row;
-    if(!st.exec("SELECT 1 FROM vdb_geo_member m JOIN pds_model_state h ON h.singleton=1 WHERE m.revision_id=? AND m.source_id IS NOT NULL AND "
-                "(h.unmanaged<>0 OR h.generation<>m.projection_generation OR EXISTS(SELECT 1 FROM pds_model_items i WHERE i.sequence>m.projection_sequence AND "
-                "(i.source_id=m.source_id OR (i.kind='source' AND i.object_id=m.source_id) OR i.kind='store'))) LIMIT 1",{revision},error,&row))return false;
+    if(!st.exec(R"(
+        SELECT 1 FROM vdb_geo_member m LEFT JOIN pds_model_state h ON h.singleton=1
+        WHERE m.revision_id=? AND m.source_id IS NOT NULL AND (
+            h.singleton IS NULL OR h.unmanaged<>0 OR h.generation<>m.projection_generation
+            OR m.projection_sequence<=0 OR h.sequence<m.projection_sequence
+            OR NOT EXISTS (SELECT 1 FROM pds_model_items birth WHERE birth.sequence=m.projection_sequence
+                           AND birth.kind='vdb_revision' AND birth.object_id=m.revision_id)
+            OR EXISTS (SELECT 1 FROM vdb_exchange_publication_journal birth
+                       WHERE birth.revision=m.revision_id AND birth.clean=0)
+            OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id=m.source_id AND s.active=1)
+            OR EXISTS (
+                SELECT 1 FROM pds_model_items i WHERE i.sequence>m.projection_sequence
+                AND (i.source_id=m.source_id OR (i.kind='source' AND i.object_id=m.source_id) OR i.kind='store')
+                AND (i.kind NOT IN ('source','store') OR NOT EXISTS (
+                    SELECT 1 FROM vdb_exchange_publication_journal peer
+                    JOIN pds_model_items pub ON pub.sequence=peer.sequence AND pub.kind='vdb_revision'
+                         AND pub.object_id=peer.revision
+                    WHERE peer.clean=1 AND peer.stable_crs=1 AND peer.generation=h.generation AND peer.sequence=i.sequence
+                ))
+            )
+        ) LIMIT 1)",{revision},error,&row))return false;
     changed=row.next(); return true;
+}
+bool finalizeVdbProjection(ProjectStore& st,long long revision,bool clean,std::uint64_t leaseRenewals,std::string& error) {
+    QStringList before,after;
+    if(!ensurePublicationEvidence(st,error) || !projectCoordinates(st,before,error)
+       || !st.updateProjectCoordinateSystem(error) || !projectCoordinates(st,after,error))return false;
+    QSqlQuery inserted;
+    if(!st.exec("INSERT INTO vdb_exchange_publication_journal(revision,generation,sequence,clean,stable_crs,lease_renewals) "
+                "SELECT ?,generation,sequence+1,?,?,? FROM pds_model_state WHERE singleton=1 AND unmanaged=0",
+                {revision,int(clean),int(before==after),qlonglong(leaseRenewals)},error,&inserted))return false;
+    if(inserted.numRowsAffected()==1)return true;
+    error="VdbPublicationJournalUnavailable";
+    return false;
 }
 bool vdbReadOwners(const QString& encoded,std::vector<WellboreRef>& out) {
     const auto d=QJsonDocument::fromJson(encoded.toUtf8());

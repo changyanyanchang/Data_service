@@ -17,6 +17,8 @@ python -B tests/vdb_simulator/open_window.py --build .\build-vdb --directory "$e
 
 ## 可复验的数据
 
+模拟平台按两份原始工作表配置了 21 个可下载数据集、18 个可场景推送数据集及 19 个可回传数据集。共有 23 份合成输入，下面的四份沿用最初的井筒、曲线和地震测试。全组验收另有带厚度和垂深的井分层资源，保持原四份测试数据的文件和编号稳定。
+
 | 合成资源 | 数据集 | 文件和可核对的值 |
 |---|---|---|
 | `90071992547409931` | 井分层 `VDB_3` | JSON 内含同井两个井筒。MAIN 顶底深 100.25、108.75 m；SIDE-1 为 140.5、155 m。 |
@@ -27,6 +29,18 @@ python -B tests/vdb_simulator/open_window.py --build .\build-vdb --directory "$e
 资源 ID、转换日志 ID、文件 ID、场景批次和上传包 ID 各自有独立字段。合成资源 ID 均超过 JavaScript 可精确表示的整数范围，在线路上使用字符串。
 
 ## 运行验收
+
+从仓库根目录运行逐组验收。两端服务自动选择本机空闲端口。带 `--output` 的命令要求一个新目录，以保留完整的工区数据库、模拟平台、命名输入和独立接收端下载的成果；在多配置构建中把两个程序路径换为配置子目录里的实际文件。
+
+```powershell
+python -B tests/vdb_simulator/all_groups.py --driver build-vdb/vdb_group_acceptance.exe --agent build-vdb/paleo_vdb_local_agent.exe --output "$env:TEMP\VdbAllGroups01"
+```
+
+`逐组验收.csv` 列出全部 25 组。`逐字段样本覆盖.csv` 标出每个原表字段在本次输入中是否有可比的值。场景推送前后的软件端资源可见性记录在 `scene.json`。用 `workstation.json`、`receiver.json` 和 `workstation-readback.json` 可以对齐冻结修订、接收文件及再次重开工作站后读出的作业回执。`results.json` 汇总逐组证据。接收端通过平台查到的文件 ID 下载，逐字段比对 JSON 的数值、类型和行序，并逐字节比对 LAS 与 SEG-Y。另有单井筒用例验证人工编辑后冻结和提交应答丢失。
+
+自动测试 `vdb_attachment_field_matrix` 会运行 SDK 的字段清单导出示例，与原工作表独立转录的 178 行逐项核对三个方向。已有的字段清单文件也可用 `python -B tests/vdb_simulator/group_expectations.py <清单.csv>` 单独核对。
+
+VDB_17、VDB_308 和 VDB_314 从已有平台资源走下载。VDB_17 同时验证成果回传。VDB_308 和 VDB_314 的上传方向分别在工作站和模拟平台验证拒绝。钻井基础、单井相证据、沉积相和交换绑定按各自本地用途验证；其独立传输的阻断依据保存在逐组记录中。JSON 记录数组与日期表现是这个本地模拟登记的约定。
 
 ```powershell
 python -B tests/vdb_simulator/test_protocol.py -v

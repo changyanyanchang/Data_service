@@ -3,8 +3,9 @@ import hashlib
 import json
 import struct
 
+from geology_fixtures import NO_SCENE, NO_UPLOAD, geology_records
 
-VERSION = "1"
+VERSION = "2"
 
 
 def _strata(bore, layer, level, top, bottom):
@@ -83,8 +84,7 @@ def _segy_rev1():
     return bytes(out)
 
 
-def seed_resources():
-    """Return fresh records each call. content, sha256 and fileName are platform-private metadata."""
+def _legacy_resources():
     main = _strata("MAIN", "SYN-A", "组", 100.25, 108.75)
     side = _strata("SIDE-1", "SYN-B", "段", 140.5, 155.0)
     definitions = (
@@ -105,3 +105,48 @@ def seed_resources():
             "fileName": filename, "content": content, "sha256": hashlib.sha256(content).hexdigest(),
         })
     return records
+
+
+def seed_resources():
+    """All 23 resources. Preserve the original four resource IDs, bytes, order and filename contracts."""
+    records = _legacy_resources()
+    for number, rows in geology_records().items():
+        code = f"VDB_{number}"
+        survey = number in (301, 303, 308, 313, 314, 315)
+        owner, owner_type = "SYN-01", "well"
+        if number == 3:
+            owner, owner_type = "SYN-01-SIDE-FULL", "wellbore"
+        if survey:
+            owner, owner_type = ("SYN-2D" if number in (303, 315) else "SYN-3D"), "survey"
+        content = _json_file(rows)
+        records.append({
+            "resourceId": str(90071992547411000 + number),
+            "resourceName": f"{owner} {code} synthetic records",
+            "typeId": "sim-strata" if number == 3 else f"sim-vdb-{number}", "typeCode": code, "dataType": "json",
+            "bo": owner, "bot": owner_type,
+            "crs": "EPSG:4326" if number == 3 else ("EPSG:32650" if survey or number in (1, 4) else ""),
+            "packageId": "sim-package-1", "fileName": f"{owner}-{code}.json",
+            "content": content, "sha256": hashlib.sha256(content).hexdigest(),
+        })
+    for record in records:
+        record.update(download=True, scene=record["typeCode"] not in NO_SCENE, upload=record["typeCode"] not in NO_UPLOAD)
+    return records
+
+
+def group_resources():
+    """One representative per enabled dataset, including a separately identified full A02 stratigraphy row."""
+    return [r for r in seed_resources() if r["resourceId"] not in ("90071992547409931", "90071992547409934")]
+
+
+def fixture_manifest():
+    """JSON-serializable local profile and expected values, including exact labels and coordinate roles."""
+    groups = []
+    for resource in group_resources():
+        item = {k: v for k, v in resource.items() if k != "content"}
+        item["format"] = resource["dataType"]
+        item["layout"] = "RecordArray" if resource["dataType"] == "json" else ""
+        item["datePattern"] = "yyyy-MM-dd" if resource["typeCode"] in ("VDB_1", "VDB_2034") else ""
+        item["rows"] = json.loads(resource["content"]) if item["layout"] else []
+        groups.append(item)
+    return {"version": VERSION, "packageId": "sim-package-1", "projectId": "sim-project",
+            "workspaceCrs": "EPSG:32650", "workspaceCoordinateUnit": "m", "groups": groups}

@@ -15,6 +15,7 @@ bool openVdbAsset(const ProjectStore& store, const QString& relativePath, const 
 bool sameLeasedVdbAsset(const ProjectStore& store,const VdbAsset& held,const QString& relative,
                         const QString& sha256,long long size);
 bool vdbProjectionChanged(const ProjectStore& store,long long revision,bool& changed,std::string& error);
+bool finalizeVdbProjection(ProjectStore& store,long long revision,bool clean,std::uint64_t leaseRenewals,std::string& error);
 QString vdbMaintenanceLockPath(const QString& root);
 bool sealVdbAsset(const ProjectStore& store, const QString& input, VdbFileFormat format,
                   const std::string& expectedSha256, VdbAsset& asset,

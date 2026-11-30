@@ -67,6 +67,7 @@ class Platform:
             require(old is None or old[0] == "1", "incompatible simulator state")
             db.execute("INSERT OR IGNORE INTO config VALUES('version','1')")
             self.seeds = seed_resources()
+            self.type_codes = {s["typeId"]: s["typeCode"] for s in self.seeds}
             for item in self.seeds:
                 rid = item["resourceId"]
                 if db.execute("SELECT 1 FROM resources WHERE id=?", (rid,)).fetchone():
@@ -82,8 +83,9 @@ class Platform:
                 db.execute("INSERT INTO files VALUES(?,?,?,?)", (fid, item["fileName"], sha, len(data)))
                 row = {k: item[k] for k in ("resourceId", "resourceName", "typeId", "typeCode", "dataType", "bo", "bot", "crs")}
                 db.execute("INSERT INTO resources VALUES(?,?,?,?,?,?,?,?,?)",
-                           (rid, row["typeId"], json.dumps(row), json.dumps([fid]), PACKAGE, PROJECT, now(), "sim-source", int(prepublish)))
-                if prepublish:
+                           (rid, row["typeId"], json.dumps(row), json.dumps([fid]), PACKAGE, PROJECT, now(), "sim-source",
+                            int(prepublish or not item["scene"])))
+                if prepublish and item["scene"]:
                     db.execute("INSERT INTO scene VALUES(?,?,'SUCCESS')", (SCENE_BATCH, rid))
             for old_log in db.execute("SELECT l.* FROM logs l LEFT JOIN conversion_results o ON o.log_id=l.id "
                                       "WHERE l.checks>=3 AND o.log_id IS NULL"):
@@ -102,9 +104,11 @@ class Platform:
             os.replace(path, dest)
         return dest
 
-    def models(self):
+    def models(self, direction="download"):
         models = {}
         for item in self.seeds:
+            if not item[direction]:
+                continue
             tid = item["typeId"]
             model = models.setdefault(tid, {"typeId": tid, "typeCode": item["typeCode"], "typeName": tid,
                 "typePath": "/sim/" + tid, "isTable": int(item["dataType"] == "json"),
@@ -159,7 +163,7 @@ class Platform:
             return previous
         state, error_type, message = "SUCCESS", "", ""
         try:
-            validator = VALIDATORS.get(log["type"])
+            validator = VALIDATORS.get(self.type_codes.get(log["type"]))
             if validator is None:
                 raise ConversionFailure("DataModelMappingMissError", "No conversion model registered for dataset")
             for fid in json.loads(log["files"]):
@@ -277,7 +281,7 @@ class Platform:
         require(set(people) <= {RECIPIENT}, "unknown recipient")
         rows=body["resourceList"]
         require(isinstance(rows,list) and 0<len(rows)<=128,"invalid resource list")
-        models={m["typeId"]:m for m in self.models()}
+        models={m["typeId"]:m for m in self.models("upload")}
         batch=uid("result-package")
         logs=[]
         seen=set()
@@ -308,9 +312,19 @@ class Platform:
         require(body["scenarioId"]==SCENARIO and body.get("projectId",PROJECT)==PROJECT and
                 body.get("software",SOFTWARE)==SOFTWARE,"unknown synthetic scenario")
         require(isinstance(body["dtoList"],list) and body["dtoList"],"dtoList must be an array")
+        allowed = {s["resourceId"]: s for s in self.seeds if s["scene"]}
+        seen = set()
         for item in body["dtoList"]:
             shape(item,("id","typeId"),("crs","inputFormat"))
             rid=string(item["id"])
+            seed=allowed.get(rid)
+            require(seed and seed["typeId"] == item["typeId"], "dataset not registered for scene push")
+            require(rid not in seen, "duplicate resource in scene push")
+            seen.add(rid)
+            if "inputFormat" in item:
+                form = string(item["inputFormat"]).lower()
+                require(form == seed["dataType"] or (seed["dataType"] == "sgy" and form in ("seg-y","segy")),
+                        "input format differs from registered scene format")
             r=db.execute("SELECT * FROM resources WHERE id=? AND type=?",(rid,item["typeId"])).fetchone()
             require(r,"unknown synthetic source slice")
             db.execute("UPDATE resources SET visible=1,created=? WHERE id=?",(now(),rid))
