@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QThread>
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -26,7 +27,8 @@ void receive(const QString& root,const WorkstationClient& client,const AgentConn
     check(db.setProjectCrs("EPSG:3857","m",error),error);
     WellInfo well;well.wellName="SYN-01";long long id=0;
     check(db.declareIdentifiedWell(well,"SYN-UWI-01",id,error),error);
-    check(db.registerWellbore({{{id,"side-1"},"SIDE-1"},{},{}},error),error);
+    const auto expectedBore=qEnvironmentVariable("PDS_TEST_WELLHEAD_BORE","SIDE-1").toStdString();
+    check(db.registerWellbore({{{id,"side-1"},expectedBore},{},{}},error),error);
     db.closeProject();
     const auto p=client.identifyProject(root.toStdString());
     VdbBinding b;b.id="projection";b.environment=c.settings.expectedBaseUrl;
@@ -62,6 +64,11 @@ void send(const QString& root,const QString& receipt,const WorkstationClient& cl
     const auto& m=r.members.at(0);
     check(task.crs=="EPSG:32650" && r.crs==task.targetCrs && !r.crs.empty(),"Incorrect reopened CRS");
     WellInfo head;check(db.readWellInfo(m.owners.at(0).wellId,head,error,false),error);
+    WellborePage bores;check(db.listWellbores(m.owners.at(0).wellId,{},10,bores,error),error);
+    const auto bore=std::find_if(bores.items.begin(),bores.items.end(),[&](const auto& b){return b.ref.key==m.owners.at(0).key;});
+    const auto expectedBore=qEnvironmentVariable("PDS_TEST_WELLHEAD_BORE","SIDE-1");
+    check(head.wellName=="SYN-01" && bore!=bores.items.end() && bore->displayName==expectedBore.toStdString(),
+          "Reopened well and registered bore do not match the converted identities");
     check(head.headerDetails.has_value(),"Reopened well header missing");const auto& h=*head.headerDetails;
     check(std::abs(h.projectedX-13026054.55664)<.001 && std::abs(h.projectedY-3505435.41751)<.001 &&
         h.declaredCrs=="EPSG:3857" && h.declaredCoordinateUnit=="m","Reopened native wellhead coordinate mismatch");
@@ -85,6 +92,7 @@ void send(const QString& root,const QString& receipt,const WorkstationClient& cl
         if(job.stage==VdbJobStage::Converted){
             QJsonObject proof{{"sourceCrs",QString::fromStdString(task.crs)},{"conversionWkt",QString::fromStdString(task.targetCrs)},
                 {"fileCrs",QString::fromStdString(h.declaredCrs)},{"X",h.projectedX},{"Y",h.projectedY},{"sourceId",m.sourceId},
+                {"well",QString::fromStdString(head.wellName)},{"bore",QString::fromStdString(bore->displayName)},
                 {"revision",r.revisionId},{"job",job.id},{"sha256",QString::fromStdString(m.sha256)},
                 {"resultId",QString::fromStdString(options.localResourceId)},{"logId",QString::fromStdString(job.logId)}};
             QFile file(receipt);check(file.open(QIODevice::NewOnly|QIODevice::WriteOnly),"Cannot create projection receipt");

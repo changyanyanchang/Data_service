@@ -44,23 +44,29 @@ QString stageName(VdbJobStage s){
     return names.value(int(s));
 }
 struct ProfileFields{
-    QCheckBox* enabled;QComboBox* layout;QLineEdit *member,*required,*evidence,*date,*lasWell;
+    QCheckBox* enabled;QComboBox* layout;QLineEdit *member,*required,*evidence,*date,*lasWell,*offsetEvidence;
     explicit ProfileFields(QFormLayout* f,const QString& direction){
         enabled=new QCheckBox("启用"+direction);f->addRow(enabled);
         layout=combo(f,direction+" JSON 布局");layout->addItems({"未登记 / 原始文件","单个记录","记录数组","对象内记录数组"});
         member=field(f,"数组成员名");required=field(f,"现场必填字段","多个 VDB 字段编码用半角逗号分隔");
         evidence=field(f,"布局确认依据");date=field(f,"日期格式");lasWell=field(f,"已核验 LAS 井名");
+        offsetEvidence=field(f,"井斜偏移基准依据","仅井斜模型，填写确认 DX/DY 为相对井口东/北米制偏移的登记依据");
     }
     VdbCodecProfile read(const std::string& code)const{
         VdbCodecProfile p;p.typeCode=code;p.layout=VdbJsonLayout(layout->currentIndex());
         p.arrayMember=value(member);p.requiredWireCodes=items(required->text());p.layoutEvidence=value(evidence);
-        p.datePattern=value(date);p.boundLasWellName=value(lasWell);return p;
+        p.datePattern=value(date);p.boundLasWellName=value(lasWell);
+        if(code=="VDB_4" && !value(offsetEvidence).empty()){
+            p.offsetReference="wellhead";p.offsetReferenceEvidence=value(offsetEvidence);
+        }
+        return p;
     }
     void fill(bool active,const VdbCodecProfile& p){
         enabled->setChecked(active);layout->setCurrentIndex(int(p.layout));member->setText(q(p.arrayMember));
         QStringList fields;for(const auto& code:p.requiredWireCodes)fields<<q(code);
         required->setText(fields.join(','));evidence->setText(q(p.layoutEvidence));date->setText(q(p.datePattern));
         lasWell->setText(q(p.boundLasWellName));
+        offsetEvidence->setText(q(p.offsetReferenceEvidence));
     }
 };
 class ProjectPanel final:public QWidget{

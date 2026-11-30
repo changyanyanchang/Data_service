@@ -40,6 +40,10 @@ struct VdbCodecProfile {
     // Optional documented string representation for A02 date fields, using
     // Qt calendar date tokens (e.g. yyyy-MM-dd). No workbook serial is guessed.
     std::string datePattern;
+    // Optional site registration for VDB_4, with measured E/N metre offsets
+    // relative to the bound wellhead. Leave both empty if the origin is unknown.
+    std::string offsetReference;
+    std::string offsetReferenceEvidence;
 };
 
 struct VdbDecodedFile {

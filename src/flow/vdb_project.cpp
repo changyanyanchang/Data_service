@@ -2,6 +2,7 @@
 #include "paleo_data/service.h"
 #include "prepared_source_publication.h"
 #include "store/vdb_project_store.h"
+#include "vdb_survey_reference.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFileInfo>
@@ -19,10 +20,14 @@ struct Member {
     VdbFileInput input;
     VdbAsset asset;
     VdbDecodedFile decoded;
+    bool registeredWellheadOffsets=false;
 };
 bool fail(std::string& error,const char* message){error=message;return false;}
 bool validModel(const VdbCodecProfile& m,VdbDirection direction) {
     const auto* ds=vdbDatasetByCode(m.typeCode);
+    if(!m.offsetReference.empty() || !m.offsetReferenceEvidence.empty()){
+        if(m.typeCode!="VDB_4" || m.offsetReference!="wellhead" || q(m.offsetReferenceEvidence).trimmed().isEmpty())return false;
+    }
     if(!ds || m.maxRecords==0 || m.maxRecords>1000000 || !m.maxJsonBytes || m.maxJsonBytes>512ULL*1024*1024 ||
        !m.maxLasBytes || m.maxLasBytes>512ULL*1024*1024) return false;
     const auto choice=vdbDatasetDirection(*ds,direction);
@@ -58,8 +63,9 @@ bool projectSource(ProjectStore& st,const VdbResourceInput& r,Member& f,long lon
 }
 bool appendVersion(ProjectStore& st,const VdbResourceInput& r,std::vector<Member>& files,
                    bool edited,long long expected,VdbPublication& result,std::string& error,const CancelCheck& cancelled,
-                   bool holdForReview=false,const std::uint64_t* verifiedRenewals=nullptr) {
-    const auto versionKey=(edited?QString::number(expected)+"/":QString())+identity(r,files);
+                   bool holdForReview=false,const std::uint64_t* verifiedRenewals=nullptr,bool surveyRefresh=false) {
+    const auto versionKey=(surveyRefresh?QStringLiteral("survey-origin/"):QString())+
+        (edited?QString::number(expected)+"/":QString())+identity(r,files);
     Transaction tx(st,error);
     if(!tx.active) return false;
     const auto initialRenewals=verifiedRenewals?*verifiedRenewals:0;
@@ -129,8 +135,11 @@ bool appendVersion(ProjectStore& st,const VdbResourceInput& r,std::vector<Member
             return stop;
         };
     }
+    bool derivedSurveyAxis=false;
     for(size_t i=0;i<files.size();++i){
         auto& f=files[i];long long source=0;
+        if(f.registeredWellheadOffsets &&
+           !resolveVdbSurveyCoordinates(st,r,f.input,f.decoded,rev,int(i),derivedSurveyAxis,error,poll))return false;
         if(!conflict && !projectSource(st,r,f,rev,source,error,poll))return false;
         const auto seq=static_cast<int>(i);
         if(!st.exec("INSERT INTO vdb_geo_member(revision_id,seq,member,file_id,log_id,hash,path,bytes,format,owners,source_id,row_count,generated_name,projection_generation,projection_sequence) "
@@ -144,6 +153,7 @@ bool appendVersion(ProjectStore& st,const VdbResourceInput& r,std::vector<Member
                     {rev,seq,qint64(rec),q(prop.wireCode),prop.projectRow,q(prop.valueJson)},error))return false;
         }
     }
+    if(surveyRefresh && !derivedSurveyAxis)return fail(error,"VdbSurveyOriginUnconfirmed");
     if(!conflict){
         if(!st.exec("UPDATE vdb_geo_object SET current_rev=?,accepted_remote=? WHERE id=?",
             {rev,edited?QVariant(accepted):QVariant(rev),obj},error))return false;
@@ -166,6 +176,8 @@ bool prepareMembers(ProjectStore& st,const VdbResourceInput& r,const VdbCodecPro
            name.contains(':') || std::any_of(name.begin(),name.end(),[](QChar c){return c.unicode()<32;}) ||
            names.contains(name))return fail(error,"VdbMemberIdentityInvalid");
         names.insert(name); Member f; f.input=item;
+        f.registeredWellheadOffsets=model.typeCode=="VDB_4" && model.offsetReference=="wellhead" &&
+            !q(model.offsetReferenceEvidence).trimmed().isEmpty();
         if(!sealVdbAsset(st,q(item.path),item.format,item.expectedSha256,f.asset,error,cancel))return false;
         if(item.format==VdbFileFormat::Json || item.format==VdbFileFormat::Las){
             if(f.asset.bytes>maxMaterializedBytes-materializedBytes)return fail(error,"VdbResourceMemoryBudgetExceeded");
@@ -242,6 +254,44 @@ VdbResourceInput inputFromRevision(const VdbRevision& rev,const ProjectStore& st
         r.files.push_back({m.member,m.originalFileId,m.logId,s(st.absolutePath(q(m.storedPath))),m.sha256,m.format,m.owners,m.generatedMemberName});
     return r;
 }
+bool loadSurveySnapshot(const VdbProject& project,const VdbRevision& revision,std::vector<Member>& files,
+                        std::string& error,const CancelCheck& cancel){
+    for(size_t index=0;index<files.size();++index){
+        auto& file=files[index].decoded;
+        file.records.clear();
+        for(long long pos=0;pos<revision.members[index].recordCount;pos+=512){
+            if(cancel && cancel())return fail(error,"VdbCancelled");
+            std::vector<VdbRecord> page;
+            if(!project.records(revision.revisionId,int(index),pos,512,page,error))return false;
+            file.records.insert(file.records.end(),std::make_move_iterator(page.begin()),std::make_move_iterator(page.end()));
+        }
+        try{rebuildVdbSurveyProjection(file,cancel);}
+        catch(const std::exception& e){error=e.what();return false;}
+    }
+    return true;
+}
+}
+bool VdbProject::resolveSurveyCoordinates(long long expected,VdbPublication& result,std::string& error,const CancelCheck& cancel){
+    result={};error.clear();auto& st=service_.impl_->store;
+    if(st.readOnly)return fail(error,"VdbWritableProjectRequired");
+    VdbRevision old;VdbBinding b;
+    if(!revision(expected,old,error)||!binding(old.bindingId,b,error))return false;
+    if(old.currentRevisionId!=expected)return fail(error,"VdbRevisionConflict");
+    if(b.downloadModel.typeCode!="VDB_4" || b.downloadModel.offsetReference!="wellhead" ||
+       q(b.downloadModel.offsetReferenceEvidence).trimmed().isEmpty())return fail(error,"VdbSurveyOffsetReferenceUnconfirmed");
+    const auto input=inputFromRevision(old,st);
+    std::vector<Member> files;
+    if(!prepareMembers(st,input,b.downloadModel,files,error,cancel) || !loadSurveySnapshot(*this,old,files,error,cancel))return false;
+    const auto known=[](const VdbRecord& row,std::string_view key){
+        return std::ranges::any_of(row.properties,[&](const auto& p){return p.wireCode==key && p.valueJson!="null";});
+    };
+    const bool pending=std::ranges::any_of(files,[&](const auto& file){
+        return std::ranges::any_of(file.decoded.records,[&](const auto& row){
+            return (known(row,"DX")&&!known(row,"Coord_X")) || (known(row,"DY")&&!known(row,"Coord_Y"));
+        });
+    });
+    if(!pending){result={old.objectId,expected,expected,true,false};return true;}
+    return appendVersion(st,input,files,true,expected,result,error,cancel,false,nullptr,true);
 }
 bool VdbProject::edit(long long expected,const std::vector<VdbFieldEdit>& changes,VdbPublication& result,std::string& error,
                       const CancelCheck& cancel){
@@ -280,6 +330,16 @@ bool VdbProject::edit(long long expected,const std::vector<VdbFieldEdit>& change
                 fields.push_back({standard->projectRow,e->wireCode,e->valueJson});
             }else it->valueJson=e->valueJson;
         }
+        if (b.downloadModel.typeCode=="VDB_3") {
+            // A01 K33/K34. Never reuse an earlier revision's thickness after an
+            // endpoint edit. Explicit edits to the thickness are validated by the codec.
+            for (const auto& [row,code]:keys) {
+                const char* derived = (code=="MD" || code=="Bottom_MD") ? "Measure_Thickness" :
+                    (code=="TOP_TVD" || code=="Bottom_TVD") ? "Vertical_Thickness" : nullptr;
+                if (derived && !keys.contains({row,derived}))
+                    std::erase_if(data.at(size_t(row)).properties,[&](const auto& p){return p.wireCode==derived;});
+            }
+        }
         const auto path=tmp.filePath(QString::number(index)+".json");
         if(!writeVdbLocalRevisionFile(b.downloadModel,data,s(path),error,cancel))return false;
         r.files[index].path=s(path);r.files[index].expectedSha256.clear();
@@ -296,6 +356,11 @@ bool VdbProject::adopt(long long expected,long long id,std::string& error){
     if(remote.origin!="remote"||remote.currentRevisionId!=expected)return fail(error,"VdbRevisionConflict");
     const auto resource=inputFromRevision(remote,st);std::vector<Member> fs;
     if(!prepareMembers(st,resource,b.downloadModel,fs,error,{}))return false;
+    if(b.downloadModel.typeCode=="VDB_4"){
+        // Adopt the coordinates witnessed by this frozen revision, even if
+        // a different header is current now.
+        if(!loadSurveySnapshot(*this,remote,fs,error,{}))return false;
+    }
     Transaction tx(st,error);
     if(!tx.active)return false;
     QSqlQuery row;

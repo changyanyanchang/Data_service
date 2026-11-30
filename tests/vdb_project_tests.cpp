@@ -25,6 +25,80 @@ QByteArray layer(int top){
     return QByteArray("[{\"Well_Name\":\"SYNTH\",\"Wellbore_Name\":\"SIDE\",\"Strata_Name\":\"L1\",\"STRATA_LEVEL\":\"组\",\"MD\":")
         +QByteArray::number(top)+",\"Bottom_MD\":200,\"Longitude\":105.5,\"Latitude\":30.25}]";
 }
+void surveyOrigins() {
+    phase="derive well survey coordinates from a verified wellhead";
+    QTemporaryDir tmp;check(tmp.isValid(),"temporary survey project");
+    const auto root=tmp.filePath("project").toStdString();
+    DataService db;std::string error;
+    check(db.createProject(root,"survey reference",error),error);
+    check(db.setProjectCrs("EPSG:32650","m",error),error);
+    WellInfo well;well.wellName="SYN";
+    long long wellId=0;check(db.declareIdentifiedWell(well,"SYN-UWI",wellId,error),error);
+    WellboreDeclaration side;side.wellbore={{wellId,"side"},"SIDE",true};
+    check(db.registerWellbore(side,error),error);
+    VdbProject project(db);
+    for(const auto* code:{"VDB_4","VDB_1"}) {
+        VdbBinding binding;binding.id=code;binding.environment="fixture";binding.projectId="P";
+        binding.workArea="A";binding.software="fixture";binding.softwareVersion="1";binding.typeId=code;
+        binding.registrationReference="fixture";binding.downloadEnabled=binding.uploadEnabled=true;
+        binding.downloadModel.typeCode=code;binding.downloadModel.layout=VdbJsonLayout::RecordArray;
+        binding.downloadModel.layoutEvidence="fixture";binding.uploadModel=binding.downloadModel;
+        if(binding.id=="VDB_4"){
+            auto unknown=binding;unknown.id="unknown";check(project.bind(unknown,error),error);
+            binding.downloadModel.offsetReference="wellhead";
+            binding.downloadModel.offsetReferenceEvidence="fixture E/N metre offsets relative to bound wellhead";
+            binding.uploadModel=binding.downloadModel;
+        }
+        check(project.bind(binding,error),error);
+    }
+    auto receive=[&](const char* code,const char* id,const QByteArray& content,std::string crs,VdbPublication& result){
+        const auto name=tmp.filePath("payload.json");store(name,content);
+        VdbResourceInput input;input.bindingId=code;input.resourceId=id;input.resourceName=id;
+        input.bo="SIDE";input.bot="井筒";input.crs=std::move(crs);
+        input.files={{"payload.json","f","l",name.toStdString(),{},VdbFileFormat::Json,{{wellId,"side"}}}};
+        return project.receive(input,result,error);
+    };
+    auto field=[&](long long revision,std::string_view code) {
+        std::vector<VdbRecord> rows;
+        check(project.records(revision,0,0,1,rows,error)&&rows.size()==1,error);
+        for(const auto& f:rows.front().properties)if(f.wireCode==code)return f.valueJson;
+        return std::string();
+    };
+    const QByteArray survey=R"([{"Well_Name":"SYN","Wellbore_Name":"SIDE","MD":100,"AZIM":270,"INCL":10,"DX":-12.50,"DY":2.25}])";
+    const QByteArray head=R"([{"Well_Name":"SYN","Wellbore_Name":"SIDE","Longitude":117,"Latitude":30,"X":501450.25,"Y":3320410.75,"Coord_Units":"m","Horizontal_coordinate_system":"EPSG:32650"}])";
+    VdbPublication early,header,projected,other;
+    check(receive("VDB_4","early",survey,"EPSG:32650",early),error);
+    check(field(early.revisionId,"Coord_X").empty(),"survey used a missing wellhead");
+    check(!project.resolveSurveyCoordinates(early.revisionId,other,error)&&error=="VdbSurveyOriginUnconfirmed",error);
+    check(receive("VDB_1","header",head,"EPSG:32650",header),error);
+    check(receive("unknown","offset-unknown",survey,"EPSG:32650",other),error);
+    check(field(other.revisionId,"Coord_X").empty(),"undeclared offset origin inferred from a matching wellhead");
+    check(!project.resolveSurveyCoordinates(other.revisionId,projected,error)&&error=="VdbSurveyOffsetReferenceUnconfirmed",error);
+    VdbPublication refreshed;
+    check(project.resolveSurveyCoordinates(early.revisionId,refreshed,error)&&refreshed.revisionId!=early.revisionId,error);
+    check(project.resolveSurveyCoordinates(refreshed.revisionId,other,error)&&other.duplicate&&
+          other.revisionId==refreshed.revisionId,"resolution was not idempotent");
+    check(!project.resolveSurveyCoordinates(early.revisionId,other,error)&&error=="VdbRevisionConflict","stale survey revision");
+    check(receive("VDB_4","survey",survey,"EPSG:32650",projected),error);
+    check(std::stod(field(projected.revisionId,"Coord_X"))==501437.75 &&
+          std::stod(field(projected.revisionId,"Coord_Y"))==3320413.0,"verified metre offsets");
+    QByteArray wrong=survey;wrong.replace("\"DX\":-12.50","\"DX\":-12.50,\"Coord_X\":501437.751");
+    check(!receive("VDB_4","conflict",wrong,"EPSG:32650",other)&&error.starts_with("VdbTrajectoryCoordinateConflict"),error);
+    check(receive("VDB_4","other-crs",survey,"EPSG:3857",other),error);
+    check(field(other.revisionId,"Coord_X").empty(),"used a wellhead in a different CRS");
+    db.closeProject();check(db.openProject(root,error),error);
+    check(field(early.revisionId,"Coord_X").empty() && std::stod(field(refreshed.revisionId,"Coord_Y"))==3320413.0 &&
+          std::stod(field(projected.revisionId,"Coord_X"))==501437.75,
+          "reopen changed a historical survey");
+    VdbRevision reopened;check(project.revision(projected.revisionId,reopened,error),error);
+    QFile raw(QDir(QString::fromStdString(root)).filePath(QString::fromStdString(reopened.members[0].storedPath)));
+    check(raw.open(QIODevice::ReadOnly)&&raw.readAll()==survey,"original survey bytes were replaced");
+    VdbJobs jobs(db);VdbSendOptions target;target.bindingId="VDB_4";target.localResourceId="survey-result";
+    target.name="survey result";target.bo="SIDE";target.bot="井筒";target.crs="EPSG:32650";
+    VdbJob frozen;check(jobs.confirm("survey-send",projected.revisionId,target,frozen,error),error);
+    QFile output(QDir(QString::fromStdString(root)).filePath(QString::fromStdString(frozen.files.at(0).storedPath)));
+    check(output.open(QIODevice::ReadOnly)&&output.readAll().contains("\"Coord_X\":501437.75"),"frozen result lacks derived X");
+}
 void run(){
     QTemporaryDir tmp;check(tmp.isValid(),"temporary project");
     const auto root=tmp.filePath("project").toStdString(),input=tmp.filePath("strata.json").toStdString();
@@ -251,5 +325,5 @@ void run(){
 }
 int main(int argc,char** argv){
     QCoreApplication app(argc,argv);
-    try{run();return 0;}catch(const std::exception& e){std::cerr<<phase<<": "<<e.what()<<'\n';return 1;}
+    try{surveyOrigins();run();return 0;}catch(const std::exception& e){std::cerr<<phase<<": "<<e.what()<<'\n';return 1;}
 }

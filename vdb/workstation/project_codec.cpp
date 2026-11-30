@@ -18,7 +18,8 @@ qint64 nonnegative(const QJsonObject& o,const char* key){return integer(o.value(
 QJsonObject model(const VdbCodecProfile& p){
     return {{"code",q(p.typeCode)},{"layout",int(p.layout)},{"array",q(p.arrayMember)},{"evidence",q(p.layoutEvidence)},
         {"records",qint64(p.maxRecords)},{"jsonBytes",qint64(p.maxJsonBytes)},{"lasBytes",qint64(p.maxLasBytes)},
-        {"required",strings(p.requiredWireCodes)},{"lasWell",q(p.boundLasWellName)},{"datePattern",q(p.datePattern)}};
+        {"required",strings(p.requiredWireCodes)},{"lasWell",q(p.boundLasWellName)},{"datePattern",q(p.datePattern)},
+        {"offsetReference",q(p.offsetReference)},{"offsetReferenceEvidence",q(p.offsetReferenceEvidence)}};
 }
 VdbCodecProfile readModel(const QJsonObject& o){
     VdbCodecProfile p;
@@ -27,7 +28,10 @@ VdbCodecProfile readModel(const QJsonObject& o){
     p.layout=VdbJsonLayout(layout);p.arrayMember=str(o,"array");p.layoutEvidence=str(o,"evidence");
     p.maxRecords=size_t(nonnegative(o,"records"));p.maxJsonBytes=nonnegative(o,"jsonBytes");
     p.maxLasBytes=nonnegative(o,"lasBytes");p.requiredWireCodes=textArray(o.value("required"));
-    p.boundLasWellName=str(o,"lasWell");p.datePattern=str(o,"datePattern");return p;
+    p.boundLasWellName=str(o,"lasWell");p.datePattern=str(o,"datePattern");
+    if(o.contains("offsetReference"))p.offsetReference=str(o,"offsetReference");
+    if(o.contains("offsetReferenceEvidence"))p.offsetReferenceEvidence=str(o,"offsetReferenceEvidence");
+    return p;
 }
 }
 QJsonObject encode(const WorkspaceRef& w){return {{"directory",q(w.directory)},{"storeId",q(w.storeId)},{"generation",q(w.generation)}};}

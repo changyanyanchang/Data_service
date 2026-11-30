@@ -3,6 +3,9 @@
 #include <array>
 
 namespace paleo::data::detail {
+bool fitsDepthHundredths(double value) {
+    return std::isfinite(value) && QString::number(value,'f',2).toDouble()==value;
+}
 namespace {
 template<class T> struct Member {
     const char* name;
@@ -158,6 +161,16 @@ bool storeWellHeader(ProjectStore& store,long long id,const std::optional<WellHe
         saved=doc.object();
     }
     existing.finish();
+    const auto depth=incoming.value("plannedVerticalDepth");
+    const auto unit=incoming.value("plannedVerticalDepthUnit");
+    const auto effectiveUnit=unit.isUndefined() && mergeObservations?saved.value("plannedVerticalDepthUnit"):unit;
+    const auto effectiveDepth=depth.isUndefined() && mergeObservations?saved.value("plannedVerticalDepth"):depth;
+    if(effectiveUnit.toString()=="m" && effectiveDepth.isDouble()
+        && (saved.value("plannedVerticalDepth")!=effectiveDepth || saved.value("plannedVerticalDepthUnit")!=effectiveUnit)
+        && !fitsDepthHundredths(effectiveDepth.toDouble())){
+        error="Planned vertical depth in metres exceeds the two decimal places of A01 row 23";
+        return false;
+    }
     auto result=mergeObservations?saved:QJsonObject{};
     for (auto it=incoming.begin();it!=incoming.end();++it) {
         if(sourceId){

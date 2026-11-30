@@ -146,6 +146,9 @@ def fixture_manifest():
         item["format"] = resource["dataType"]
         item["layout"] = "RecordArray" if resource["dataType"] == "json" else ""
         item["datePattern"] = "yyyy-MM-dd" if resource["typeCode"] in ("VDB_1", "VDB_2034") else ""
+        if resource["typeCode"] == "VDB_4":
+            item["offsetReference"] = "wellhead"
+            item["offsetReferenceEvidence"] = "synthetic VDB_4 model, wellhead-relative E/N metre offsets"
         item["rows"] = json.loads(resource["content"]) if item["layout"] else []
         groups.append(item)
     return {"version": VERSION, "packageId": "sim-package-1", "projectId": "sim-project",

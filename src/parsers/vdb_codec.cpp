@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <charconv>
 #include <limits>
+#include <optional>
+#include <ranges>
 #include <set>
 #include <stdexcept>
 
@@ -168,12 +170,24 @@ std::set<std::string_view> requiredCodes(const VdbCodecProfile& profile, const V
     return required;
 }
 
-void checkValue(const VdbStandardField& field, std::string_view token, const QJsonValue& value,
+void checkValue(const VdbDatasetDefinition& group, const VdbStandardField& field, std::string_view token, const QJsonValue& value,
                 const VdbCodecProfile& profile) {
     if (value.isNull()) return; // Presence/non-null is checked separately for each required field.
     const auto* project = vdbFieldByProjectRow(field.projectRow);
     auto type = field.valueType;
     if (type.empty() && project && project->shape == VdbValueShape::Text) type = "string";
+    if (type.empty()) reject("VdbFieldTypeUnconfirmed: " + std::string(field.code));
+    if (field.code == "STRATA_LEVEL" && group.typeCode == "VDB_3" && value.isString()) {
+        const auto label = text(value.toString());
+        if (label != "界" && label != "系" && label != "统" && label != "组" && label != "段" && label != "亚段")
+            reject("VdbFieldEnum: STRATA_LEVEL");
+    }
+    if (field.code == "Index" && (group.typeCode == "VDB_301" || group.typeCode == "VDB_303" ||
+                                 group.typeCode == "VDB_308") && value.isDouble()) {
+        const auto index = decimal(token);
+        if (index.digits.front() == '-' || index.digits == "0" || index.exponent < 0)
+            reject("VdbFieldRange: Index");
+    }
     if (type == "date") {
         if (profile.datePattern.empty()) reject("VdbDateFormatUnconfirmed: " + std::string(field.code));
         const auto pattern = QString::fromUtf8(profile.datePattern);
@@ -183,10 +197,7 @@ void checkValue(const VdbStandardField& field, std::string_view token, const QJs
     } else if (type == "string" || type == "String") {
         if (value.isString()) return;
     } else if (type == "int" && value.isDouble()) {
-        const char* end = token.data() + token.size();
-        std::int64_t number = 0;
-        auto parsed = std::from_chars(token.data(), end, number);
-        if (parsed.ec == std::errc{} && parsed.ptr == end) return;
+        if (token.find_first_of(".eE") == token.npos) return;
     } else if ((type == "double" || type == "decimal") && value.isDouble()) {
         const auto exact = decimal(token);
         const auto precision=field.decimals>=0?field.decimals:(project?project->decimals:-1);
@@ -199,6 +210,97 @@ void checkValue(const VdbStandardField& field, std::string_view token, const QJs
 
 bool present(const QJsonValue& value) {
     return !value.isNull() && (!value.isString() || !value.toString().trimmed().isEmpty());
+}
+
+VdbProperty* propertyOf(VdbRecord& record, std::string_view code) {
+    const auto it = std::ranges::find(record.properties, code, &VdbProperty::wireCode);
+    return it == record.properties.end() ? nullptr : &*it;
+}
+
+void setConverted(VdbRecord& record, const VdbDatasetDefinition& group, std::string_view code, std::string token) {
+    if (auto* p = propertyOf(record, code)) p->valueJson = std::move(token);
+    else record.properties.push_back({vdbStandardFieldByCode(group, code)->projectRow, std::string(code), std::move(token)});
+}
+
+std::string_view numericToken(const VdbProperty* p) {
+    if (!p) return {};
+    Cursor cursor(p->valueJson);
+    const auto raw = cursor.token();
+    const auto value = scalar(raw);
+    if (!cursor.done() || (!value.isNull() && !value.isDouble()))
+        reject("VdbFieldType: " + p->wireCode);
+    return value.isNull() ? std::string_view() : raw;
+}
+
+// MD/TVD and their thicknesses are fixed-point A02 quantities. Sum decimal
+// digits directly so even a small interval at a large absolute value remains exact.
+std::string subtractDecimal(Decimal left, Decimal right) {
+    const auto scale = std::min({left.exponent, right.exponent, std::int64_t(0)});
+    auto unpack = [scale](Decimal v) {
+        const bool negative = v.digits.front() == '-';
+        if (negative) v.digits.erase(0, 1);
+        if (v.digits != "0") v.digits.append(static_cast<std::size_t>(v.exponent-scale), '0');
+        return std::pair{negative, std::move(v.digits)};
+    };
+    auto [negative, a] = unpack(std::move(left));
+    auto [negativeRight, b] = unpack(std::move(right));
+    const bool subtract = negative == negativeRight;
+    if (subtract && (a.size() < b.size() || (a.size() == b.size() && a < b))) {
+        a.swap(b);
+        negative = !negative;
+    }
+    std::string result;
+    int carry = 0;
+    for (std::size_t i = 0; i < std::max(a.size(), b.size()); ++i) {
+        const int da = i < a.size() ? a[a.size()-1-i] - '0' : 0;
+        const int db = i < b.size() ? b[b.size()-1-i] - '0' : 0;
+        const int sum = da + (subtract ? -db : db) + carry;
+        result.push_back(static_cast<char>('0' + (sum+10)%10));
+        carry = sum < 0 ? -1 : sum/10;
+    }
+    if (carry > 0) result.push_back('1');
+    while (result.size() > 1 && result.back() == '0') result.pop_back();
+    if (result == "0") return result;
+    const auto places = static_cast<std::size_t>(-scale);
+    if (places) {
+        result.resize(std::max(result.size(), places+1), '0');
+        result.insert(places, 1, '.');
+    }
+    if (negative) result.push_back('-');
+    std::reverse(result.begin(), result.end());
+    return result;
+}
+
+void completeFields(VdbRecord& record, const VdbDatasetDefinition& group) {
+    if (group.typeCode == "VDB_1") {
+        auto name = [&](std::string_view key) -> std::string {
+            auto* field = propertyOf(record, key);
+            if (!field) return {};
+            Cursor cursor(field->valueJson);
+            const auto token = cursor.token();
+            const auto value = scalar(token);
+            if (!cursor.done() || (!value.isNull() && !value.isString())) reject("VdbFieldType: " + std::string(key));
+            return present(value) ? std::string(token) : std::string();
+        };
+        const auto well = name("Well_Name"), bore = name("Wellbore_Name");
+        if (well.empty() && bore.empty()) reject("VdbMissingField: Well_Name / Wellbore_Name");
+        if (well.empty()) setConverted(record, group, "Well_Name", bore);
+        if (bore.empty()) setConverted(record, group, "Wellbore_Name", well);
+    }
+    if (group.typeCode == "VDB_3") {
+        auto derive = [&](std::string_view topKey, std::string_view bottomKey, std::string_view outputKey) {
+            const auto top = numericToken(propertyOf(record, topKey));
+            const auto bottom = numericToken(propertyOf(record, bottomKey));
+            if (top.empty() || bottom.empty()) return;
+            const auto difference = subtractDecimal(decimal(bottom), decimal(top));
+            const auto supplied = numericToken(propertyOf(record, outputKey));
+            if (supplied.empty()) setConverted(record, group, outputKey, difference);
+            else if (decimal(supplied) != decimal(difference))
+                reject("VdbThicknessConflict: " + std::string(outputKey));
+        };
+        derive("MD", "Bottom_MD", "Measure_Thickness");
+        derive("TOP_TVD", "Bottom_TVD", "Vertical_Thickness");
+    }
 }
 
 VdbRecord readRecord(Cursor& cursor, const VdbDatasetDefinition& group, const VdbCodecProfile& profile,
@@ -217,7 +319,7 @@ VdbRecord readRecord(Cursor& cursor, const VdbDatasetDefinition& group, const Vd
             const bool topAlias = group.typeCode == "VDB_3" && name == "Top_MD";
             const auto* standard = vdbStandardFieldByCode(group, topAlias ? "MD" : name);
             if (!standard) reject("VdbUnknownField: " + name);
-            checkValue(*standard, token, value, profile);
+            checkValue(group, *standard, token, value, profile);
             if (present(value)) missing.erase(standard->code);
             if (standard->projectRow == 27) {
                 auto prior = std::find_if(record.properties.begin(), record.properties.end(),
@@ -233,7 +335,11 @@ VdbRecord readRecord(Cursor& cursor, const VdbDatasetDefinition& group, const Vd
         } while (cursor.consume(','));
         cursor.expect('}');
     }
-    if (!missing.empty()) reject("VdbMissingField: " + std::string(*missing.begin()));
+    completeFields(record, group);
+    for (const auto code : missing) {
+        auto* p = propertyOf(record, code);
+        if (!p || !present(scalar(p->valueJson))) reject("VdbMissingField: " + std::string(code));
+    }
     if (record.properties.empty()) reject("VdbNoMappedFields");
     return record;
 }
@@ -279,6 +385,24 @@ void decodeJson(QFile& file, const VdbCodecProfile& profile, const VdbDatasetDef
     if (!cursor.done()) reject("VdbJsonTrailingData");
 }
 } // namespace
+
+detail::SurveyAxisResult detail::applyVdbSurveyAxis(VdbRecord& record, std::string_view offsetCode, std::string_view coordinateCode,
+                                                    std::string_view origin) {
+    const auto offset = numericToken(propertyOf(record, offsetCode));
+    if (offset.empty()) return SurveyAxisResult::NoOffset;
+    auto delta = decimal(offset);
+    if (delta.digits.starts_with('-')) delta.digits.erase(0,1);
+    else if (delta.digits!="0") delta.digits.insert(0,1,'-');
+    const auto position = subtractDecimal(decimal(origin),std::move(delta));
+    const auto supplied = numericToken(propertyOf(record, coordinateCode));
+    if (!supplied.empty() && decimal(supplied) != decimal(position))
+        reject("VdbTrajectoryCoordinateConflict: " + std::string(coordinateCode));
+    if (decimal(position).exponent < -3)
+        reject("VdbTrajectoryCoordinatePrecision: " + std::string(coordinateCode));
+    if (!supplied.empty()) return SurveyAxisResult::Verified;
+    setConverted(record, *vdbDatasetByCode("VDB_4"), coordinateCode, position);
+    return SurveyAxisResult::Derived;
+}
 
 bool decodeVdbFile(const VdbCodecProfile& profile, Format declaredFormat, const std::string& path,
                    VdbDecodedFile& result, std::string& error, const CancelCheck& cancelled) {
@@ -343,7 +467,12 @@ bool writeRevision(VdbDirection direction, const VdbCodecProfile& profile, std::
             write("{");
             std::set<std::string_view> seen;
             auto missing = required;
-            for (const auto& property : record.properties) {
+            std::optional<VdbRecord> completed;
+            if (group.typeCode == "VDB_1" || group.typeCode == "VDB_3") {
+                completed = record;
+                completeFields(*completed, group);
+            }
+            for (const auto& property : (completed ? *completed : record).properties) {
                 const auto* field = vdbStandardFieldByCode(group,property.wireCode);
                 if (!field || field->projectRow != property.projectRow)
                     reject("VdbFieldBinding: " + property.wireCode);
@@ -353,7 +482,7 @@ bool writeRevision(VdbDirection direction, const VdbCodecProfile& profile, std::
                 const auto token = valueCursor.token();
                 const auto value = scalar(token);
                 if (!valueCursor.done()) reject("VdbInvalidJsonValue");
-                checkValue(*field,token,value,profile);
+                checkValue(group,*field,token,value,profile);
                 if (present(value)) missing.erase(field->code);
                 if (seen.size() > 1) write(",");
                 write(encodeJsonString(field->code).toStdString()); write(":"); write(token);

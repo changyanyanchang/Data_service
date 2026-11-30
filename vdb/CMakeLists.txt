@@ -105,6 +105,11 @@ if(PDS_BUILD_TESTS)
   paleo_add_vdb_test_binary(vdb_test_field_matrix ../examples/vdb_workstation/field_catalog.cpp)
   add_test(NAME vdb_attachment_field_matrix COMMAND "${Python3_EXECUTABLE}" -B
     "${_vdb_simulator_tests}/group_expectations.py" --exporter "$<TARGET_FILE:vdb_test_field_matrix>")
+  if(EXISTS "${_vdb_simulator_tests}/field_rule_matrix.py")
+    add_test(NAME vdb_field_rule_matrix COMMAND "${Python3_EXECUTABLE}" -B
+      "${_vdb_simulator_tests}/field_rule_matrix.py" --native-batch "$<TARGET_FILE:vdb_codec_tests>")
+    set_tests_properties(vdb_field_rule_matrix PROPERTIES TIMEOUT 240)
+  endif()
   add_test(NAME vdb_simulator_e2e_contract COMMAND "${Python3_EXECUTABLE}" -B
     "${_vdb_simulator_tests}/acceptance.py" --driver "$<TARGET_FILE:vdb_simulator_e2e>"
     --agent "$<TARGET_FILE:paleo_vdb_local_agent>" --helper-port 0 --port 0)
@@ -127,6 +132,15 @@ if(PDS_BUILD_TESTS)
       "${CMAKE_CURRENT_SOURCE_DIR}/../tests/vdb_target_crs.py" --simulator "${_vdb_simulator_tests}"
       --driver "$<TARGET_FILE:vdb_site_sample_tests>" --agent "$<TARGET_FILE:paleo_vdb_local_agent>")
     set_tests_properties(vdb_target_crs_contract PROPERTIES TIMEOUT 180)
+    if(EXISTS "${_vdb_simulator_tests}/field_rule_matrix.py")
+      foreach(nameCase IN ITEMS well-only bore-only)
+        add_test(NAME vdb_head_name_${nameCase} COMMAND "${Python3_EXECUTABLE}" -B
+          "${CMAKE_CURRENT_SOURCE_DIR}/../tests/vdb_target_crs.py" --simulator "${_vdb_simulator_tests}"
+          --driver "$<TARGET_FILE:vdb_site_sample_tests>" --agent "$<TARGET_FILE:paleo_vdb_local_agent>"
+          --name-input ${nameCase})
+        set_tests_properties(vdb_head_name_${nameCase} PROPERTIES TIMEOUT 180)
+      endforeach()
+    endif()
     if(PDS_VDB_TEST_OPENSSL)
       foreach(profile IN ITEMS self-signed chain)
         add_test(NAME vdb_site_sample_https_${profile} COMMAND "${Python3_EXECUTABLE}" -B

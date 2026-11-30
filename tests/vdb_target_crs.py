@@ -15,11 +15,33 @@ def run(args, output):
     sys.path.insert(0, str(args.simulator.resolve()))
     from acceptance import LocalPeer, start_server
     from store import SCENARIO, SOFTWARE
+    source_sha = None
+    expected_bore = "SIDE-1"
+    if args.name_input:
+        # Seed the upstream scene before starting the server. All subsequent
+        # conversion, download, publication and readback use the normal APIs.
+        from store import Platform
+        from scene_mapping import make_source_slice
+        platform = Platform(output / "platform", False)
+        seed = next(r for r in platform.seeds if r["typeCode"] == "VDB_1")
+        row = json.loads(seed["content"])[0]
+        expected_bore = "SYN-01"
+        row["Wellbore_Name"] = expected_bore
+        del row["Wellbore_Name" if args.name_input=="well-only" else "Well_Name"]
+        source = make_source_slice({**seed, "content": json.dumps([row]).encode()})
+        source_sha = platform.store_bytes(source)
+        with platform.session() as db:
+            updated = db.execute("UPDATE scene_inputs SET source_sha=? WHERE resource=?",
+                                 (source_sha,seed["resourceId"]))
+            if updated.rowcount != 1:
+                raise RuntimeError("Missing upstream wellhead slice")
+        (output/"original-scene.json").write_bytes(source)
     server, ready = start_server(output, 0, 0, lose_first_submit_reply=False)
     env = dict(os.environ, PALEO_VDB_SIM_HELPER_PORT=str(ready["helperPort"]),
                PALEO_VDB_SIM_API_PORT=str(ready["apiPort"]))
     for key in ("PALEO_VDB_SIM_CA", "PALEO_VDB_SIM_ISSUER"):
         env.pop(key, None)
+    env["PDS_TEST_WELLHEAD_BORE"] = expected_bore
     project = output / "project"
     workstation = output / "workstation.json"
     receiver = output / "receiver.json"
@@ -52,6 +74,11 @@ def run(args, output):
         if len(rows) != 1:
             raise RuntimeError("Invalid number of result rows")
         row = rows[0]
+        if (native["well"],native["bore"],row["Well_Name"],row["Wellbore_Name"]) != (
+                "SYN-01",expected_bore,"SYN-01",expected_bore):
+            raise RuntimeError("Receiver well/bore names do not match the reopened workstation")
+        if source_sha and hashlib.sha256((platform.blobs/source_sha).read_bytes()).hexdigest()!=source_sha:
+            raise RuntimeError("Name completion changed the original scene file")
         if (row["Horizontal_coordinate_system"], row["Coord_Units"], row["Longitude"], row["Latitude"]) != (
                 "EPSG:32650", "m", 117.015039, 30.014668):
             raise RuntimeError("Independent receiver's published CRS, units or geographic coordinates changed")
@@ -59,6 +86,7 @@ def run(args, output):
                for key, expected in (("X", 501450.26340), ("Y", 3320410.78284))):
             raise RuntimeError("Independent receiver's projected coordinates disagree with the control point")
         receiver.write_text(json.dumps({"fileId": file_id, "resultId": native["resultId"], "row": row,
+                            "inputCase": args.name_input or "both", "originalSceneSha256": source_sha,
                             "receiverSha256": hashlib.sha256(data).hexdigest()}, ensure_ascii=False, indent=2), encoding="utf-8")
     finally:
         server.terminate()
@@ -72,6 +100,8 @@ if __name__ == "__main__":
     for option in ("simulator", "driver", "agent"):
         parser.add_argument("--" + option, type=Path, required=True)
     parser.add_argument("--output", type=Path, help="new directory for permanent receipts")
+    parser.add_argument("--name-input", choices=("well-only","bore-only"),
+                        help="send only one wellhead name and verify the copied identity after return")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="vdb-target-crs-") as temporary:
         if args.output:

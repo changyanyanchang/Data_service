@@ -45,6 +45,8 @@ bool decodeModel(const QString& text, VdbCodecProfile& m) {
     m.maxLasBytes=std::uint64_t(lasBytes);
     m.boundLasWellName=s(j["lasWell"].toString());
     m.datePattern=s(j["datePattern"].toString());
+    m.offsetReference=s(j["offsetReference"].toString());
+    m.offsetReferenceEvidence=s(j["offsetReferenceEvidence"].toString());
     for(const auto& f:j["required"].toArray()) m.requiredWireCodes.push_back(s(f.toString()));
     return true;
 }
@@ -52,10 +54,15 @@ bool decodeModel(const QString& text, VdbCodecProfile& m) {
 QString vdbModelJson(const VdbCodecProfile& m) {
     QJsonArray required;
     for(const auto& key:m.requiredWireCodes) required.append(q(key));
-    return json(QJsonObject{{"code",q(m.typeCode)},{"layout",int(m.layout)},{"member",q(m.arrayMember)},
+    QJsonObject model{{"code",q(m.typeCode)},{"layout",int(m.layout)},{"member",q(m.arrayMember)},
         {"evidence",q(m.layoutEvidence)},{"rows",qint64(m.maxRecords)},{"bytes",qint64(m.maxJsonBytes)},
         {"required",required},{"lasBytes",qint64(m.maxLasBytes)},{"lasWell",q(m.boundLasWellName)},
-        {"datePattern",q(m.datePattern)}});
+        {"datePattern",q(m.datePattern)}};
+    if(!m.offsetReference.empty()){
+        model["offsetReference"]=q(m.offsetReference);
+        model["offsetReferenceEvidence"]=q(m.offsetReferenceEvidence);
+    }
+    return json(model);
 }
 QString vdbOwnersJson(const std::vector<WellboreRef>& owners) {
     QJsonArray a;

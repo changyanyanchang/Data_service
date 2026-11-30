@@ -75,6 +75,10 @@ public:
                  std::vector<VdbRecord>& result, std::string& error) const;
     bool edit(long long expectedCurrent, const std::vector<VdbFieldEdit>& changes,
               VdbPublication& result, std::string& error, const CancelCheck& cancelled = {});
+    // Resolve missing VDB_4 positions after a compatible, owner-bound VDB_1
+    // header arrives. Produces a new local revision only when an axis is filled.
+    bool resolveSurveyCoordinates(long long expectedCurrent, VdbPublication& result, std::string& error,
+                                  const CancelCheck& cancelled = {});
     // Publish a previously received competing version, only against the observed head.
     bool adopt(long long expectedCurrent, long long incoming, std::string& error);
     bool keepLocal(long long expectedCurrent, long long incoming, const std::string& evidence,

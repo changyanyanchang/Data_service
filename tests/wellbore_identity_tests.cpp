@@ -354,6 +354,35 @@ static void publishToExplicitBores() {
     parsed.seismicInterpretations={horizon,fault,boundary};
     std::vector<WellboreRef> owners{{first,"lateral"},{second,"lateral"}};
     long long sourceId=0;
+    {
+        const auto valid=parsed.wells[0].wellbore.faciesEvidence.front();
+        auto& evidence=parsed.wells[0].wellbore.faciesEvidence.front();
+        const auto expectRejection=[&]{
+            check(!service.importBoundPreparedFile(utf8(path),"invalid-evidence",utf8(path),sha,parsed,owners,sourceId,error)
+                  && sourceId==0 && error.find("Invalid facies evidence")!=std::string::npos,
+                  "invalid evidence must roll back the import");
+            evidence=valid;
+        };
+        evidence.evidenceType="unknown";expectRejection();
+        evidence.logFaciesTag=" ";expectRejection();
+        evidence.evidenceDescription=" ";expectRejection();
+        evidence.topMeasuredDepth=0.001;expectRejection();
+        evidence.evidenceCode=std::string(65,'c');expectRejection();
+        evidence.evidenceDescription=std::string(1001,'d');expectRejection();
+        evidence.logFaciesTag=std::string(129,'t');expectRejection();
+        const QString nonBmp=QString::fromUtf8("𠀀");
+        for(const auto type:{"岩心","井壁取心","岩屑录井","测井相","气测","成像测井","地震"}){
+            evidence.evidenceType=type;
+            evidence.topMeasuredDepth=-0.01;
+            evidence.evidenceCode=utf8(nonBmp.repeated(64));
+            evidence.evidenceDescription=utf8(nonBmp.repeated(1000));
+            evidence.logFaciesTag=evidence.evidenceType=="测井相"?utf8(nonBmp.repeated(128)):"";
+            check(service.importBoundPreparedFile(utf8(path),"evidence-boundary",utf8(path),sha,
+                  parsed,owners,sourceId,error),error);
+            check(service.deleteData("source",sourceId,error),error);
+        }
+        evidence=valid;
+    }
     check(service.importBoundPreparedFile(utf8(path),"bound-input",utf8(path),sha,parsed,owners,sourceId,error),error);
     const long long published=sourceId;
     parsed.seismicInterpretations[0].points[0].zDepth=4;
@@ -470,6 +499,12 @@ static void publishToExplicitBores() {
     check(!sendHeader("manual-conflict",replacement) && replacement==0,"manually restored historical value remains protected");
     check(service.readWellInfo(revisioned,verified,error,false) && verified.headerDetails->surfaceElevation==8.25,
           "refused update leaves the manual value intact");
+    verified.headerDetails->plannedVerticalDepthUnit="m";
+    verified.headerDetails->plannedVerticalDepth=657.251;
+    check(!service.saveWellInfo(revisioned,verified,error) && error.find("A01 row 23")!=std::string::npos,
+          "over-precision metric planned depth must be refused");
+    verified.headerDetails->plannedVerticalDepth=657.25;
+    check(service.saveWellInfo(revisioned,verified,error),error);
 }
 
 int main(int argc, char** argv) {

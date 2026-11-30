@@ -101,7 +101,7 @@ if (service.readCurveSlice(curveId, paleo::data::Missing,
 
 已有独立 VDB 模拟服务检出目录时，在配置本项目的 CMake 命令中加上 `-DPDS_BUILD_VDB=ON -DPDS_BUILD_TESTS=ON -DPDS_VDB_SIMULATOR_ROOT=<模拟器根目录>`。完成构建后，从同一套 Qt 运行环境执行 `ctest --test-dir <构建目录> -R vdb_ --output-on-failure`。不指定模拟器目录时沿用随项目提供的本地测试。使用 `-DPDS_VDB_ENABLE_SCALE_TESTS=ON` 可同时运行超过 4 GiB 的流式传输回归。
 
-本分支配套的独立模拟器版本为 `v1.1.0`。该版本提供全部 25 组的合成样本、178 项字段对照及协议待确认清单。工作站的“平台查询”页可选择项目、工区、对象和坐标系，并读取当前工作站用户。选择下载坐标系会将相应 WKT 发送给平台，来源与交付坐标系分别保存在工区。[模拟器源码](https://github.com/changyanyanchang/VDB-simulator/tree/v1.1.0) · [模拟器发布页](https://github.com/changyanyanchang/VDB-simulator/releases/tag/v1.1.0)
+本分支配套的独立模拟器版本为 `v1.2.0`。该版本提供 25 组、178 项合成样本、逐项附件依据和待确认清单，并可用同一批文件核对平台和底座对缺字段、错类型及边界值的处理。井头单侧名称可双向补全，原件及来源保留；分层厚度和井斜测点坐标按附件规定及工区内可核实的基准派生。工作站的“平台查询”页可选择项目、工区、对象和坐标系，并读取当前工作站用户。选择下载坐标系会将相应 WKT 发送给平台，来源与交付坐标系分别保存在工区。[模拟器规则](https://github.com/changyanyanchang/VDB-simulator/blob/v1.2.0/WORKBOOK_RULES.md) · [模拟器发布页](https://github.com/changyanyanchang/VDB-simulator/releases/tag/v1.2.0)
 
 使用 OpenSSL 和上述独立模拟器运行 `ctest --test-dir <构建目录> -R vdb_cec_panel_ --output-on-failure` 可核验工作站接入。测试在同一个本机服务实例中操作合成 CEC 账号、一次性短信、隧道和代理授权，实际打开 Qt 面板，分别验证开发自签证书与现场证书链。代理始终走本机 HTTP，业务端走经过校验的 HTTPS。桌面准备程序在收到代理凭据并核实井分层双向目录后才创建演示工区；重连时再次核查授权。测试还检查了缺少代理授权、根证书不匹配和代理离线时的界面诊断。CEC 在此模拟客户端可观察的接入状态；厂商 VPN、Windows 路由和真实短信由现场联调验证。
 

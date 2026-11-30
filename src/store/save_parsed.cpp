@@ -5,9 +5,21 @@
 #include "well_header_store.h"
 #include <QSqlError>
 #include <QJsonDocument>
+#include <QStringList>
 
 namespace paleo::data::detail {
 namespace {
+bool validEvidence(const FaciesEvidence& observation){
+    static const QStringList types{"岩心","井壁取心","岩屑录井","测井相","气测","成像测井","地震"};
+    const auto type=q(observation.evidenceType);
+    const auto description=q(observation.evidenceDescription);
+    const auto tag=q(observation.logFaciesTag);
+    return fitsDepthHundredths(observation.topMeasuredDepth) && fitsDepthHundredths(observation.bottomMeasuredDepth)
+        && observation.topMeasuredDepth<=observation.bottomMeasuredDepth && types.contains(type)
+        && !description.trimmed().isEmpty() && description.toUcs4().size()<=1000
+        && q(observation.evidenceCode).toUcs4().size()<=64 && tag.toUcs4().size()<=128
+        && (type!="测井相" || !tag.trimmed().isEmpty());
+}
 QJsonObject timeDepthJson(const TimeDepthTable& td){
     QJsonArray points;
     for(const auto& p:td.depthTimePairs)points.append(QJsonObject{
@@ -145,11 +157,7 @@ bool ProjectStore::saveParsed(long long sourceId,const ParsedFile& file,const Pa
             }
         }
         for(const auto& observation:well.wellbore.faciesEvidence){
-            if(!std::isfinite(observation.topMeasuredDepth) || !std::isfinite(observation.bottomMeasuredDepth)
-                || observation.topMeasuredDepth>observation.bottomMeasuredDepth || observation.evidenceType.empty()
-                || observation.evidenceDescription.empty() || q(observation.evidenceType).toUcs4().size()>64
-                || q(observation.evidenceCode).toUcs4().size()>64 || q(observation.evidenceDescription).toUcs4().size()>1000
-                || q(observation.logFaciesTag).toUcs4().size()>128){e="Invalid facies evidence record";return false;}
+            if(!validEvidence(observation)){e="Invalid facies evidence record";return false;}
             QJsonObject data{{"topMD",observation.topMeasuredDepth},{"bottomMD",observation.bottomMeasuredDepth},
                 {"type",q(observation.evidenceType)},{"code",q(observation.evidenceCode)},
                 {"description",q(observation.evidenceDescription)},{"logFaciesTag",q(observation.logFaciesTag)}};

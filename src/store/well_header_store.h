@@ -2,6 +2,7 @@
 #include "project_store.h"
 
 namespace paleo::data::detail {
+bool fitsDepthHundredths(double value);
 bool wellHeaderColumn(const ProjectStore&, QString& expression, std::string& error);
 bool protectManualWellChanges(ProjectStore&,long long wellId,const WellInfo&,std::string&);
 bool mergeBoundWellFields(ProjectStore&,long long wellId,const WellInfo&,bool mainBore,long long sourceId,std::string&);

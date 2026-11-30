@@ -55,6 +55,8 @@ VdbBinding binding(const AgentConnection& connection,const QJsonObject& seed,con
         b.downloadModel.layout=VdbJsonLayout::RecordArray;
         b.downloadModel.layoutEvidence="simulator fixture v2 registration of JSON record arrays";
         b.downloadModel.datePattern="yyyy-MM-dd";
+        b.downloadModel.offsetReference=str(seed,"offsetReference");
+        b.downloadModel.offsetReferenceEvidence=str(seed,"offsetReferenceEvidence");
     }
     b.uploadModel=b.downloadModel;return b;
 }
@@ -186,13 +188,18 @@ void sendAll(const WorkstationClient& client,const WorkspaceRef& p,const AgentCo
     }
     throw std::runtime_error("Conversion deadline exceeded");
 }
-void checkLocalOnly(const WorkspaceRef& p,long long well,const std::vector<Case>& cases,QJsonArray& blocked){
+void checkLocalOnly(const WorkspaceRef& p,long long well,const std::vector<Case>& cases,QJsonArray& blocked,
+                    const QJsonObject& localFields){
     const auto facies=std::find_if(cases.begin(),cases.end(),[](const auto& v){return str(v.seed,"typeCode")=="VDB_17";});
     check(facies!=cases.end(),"No persisted local interpretation input");
     const auto layer=facies->seed["rows"].toArray()[0].toObject();
     const auto evidencePath=QDir(QString::fromStdString(p.directory)).filePath("local-facies-evidence.json");
-    write(evidencePath,{{"type","local synthetic interpretation"},{"sourceSha",facies->seed["sha256"]},
-        {"code","LOCAL-01"},{"interval",layer},{"logTag","SYN-GR"},{"description","synthetic test observation"}});
+    const auto category=localFields.value("170").toString("测井相");
+    const auto code=localFields.value("171").toString("LOCAL-01");
+    const auto description=localFields.value("172").toString("synthetic test observation");
+    const auto logTag=localFields.value("173").toString("SYN-GR");
+    write(evidencePath,{{"type",category},{"sourceSha",facies->seed["sha256"]},
+        {"code",code},{"interval",layer},{"logTag",logTag},{"description",description}});
     QFile bytes(evidencePath);check(bytes.open(QIODevice::ReadOnly),"Could not open local source");
     const auto digest=QCryptographicHash::hash(bytes.readAll(),QCryptographicHash::Sha256).toHex().toStdString();bytes.close();
     DataService db;std::string err;check(db.openProject(p.directory,err),err);
@@ -202,8 +209,8 @@ void checkLocalOnly(const WorkspaceRef& p,long long well,const std::vector<Case>
     ParsedFile parsed;parsed.status="parsed";parsed.kind="local-interpretation";auto& dataset=parsed.wells.emplace_back();
     dataset.wellInfo.wellName="SYN-01";dataset.wellbore.wellboreName="SIDE-1";
     auto& ev=dataset.wellbore.faciesEvidence.emplace_back();ev.topMeasuredDepth=layer["Top_MD"].toDouble();
-    ev.bottomMeasuredDepth=layer["Bottom_MD"].toDouble();ev.evidenceType="local synthetic interpretation";ev.evidenceCode="LOCAL-01";
-    ev.evidenceDescription="synthetic test observation";ev.logFaciesTag="SYN-GR";ev.inputSha256={str(facies->seed,"sha256")};
+    ev.bottomMeasuredDepth=layer["Bottom_MD"].toDouble();ev.evidenceType=category.toStdString();ev.evidenceCode=code.toStdString();
+    ev.evidenceDescription=description.toStdString();ev.logFaciesTag=logTag.toStdString();ev.inputSha256={str(facies->seed,"sha256")};
     long long source=0;const WellboreRef owner{well,"side-1"};
     check(db.importBoundPreparedFile(evidencePath.toStdString(),"local:facies-evidence","local-facies-evidence.json",digest,parsed,{owner},source,err),err);
     const auto imagePath=QDir(QString::fromStdString(p.directory)).filePath("local-synthetic-facies.ppm");QFile file(imagePath);
@@ -216,13 +223,15 @@ void checkLocalOnly(const WorkspaceRef& p,long long well,const std::vector<Case>
     check(db.readWellInfo(well,head,err,false)&&head.headerDetails&&head.headerDetails->plannedVerticalDepth==657.25&&head.headerDetails->plannedVerticalDepthUnit=="m","Local planned vertical depth lost");
     FaciesEvidence saved;check(db.readFaciesEvidence(group_checks::ownedObject(db,owner,source,WellboreObjectKind::WellObject),saved,err),err);
     check(saved.evidenceCode==ev.evidenceCode&&saved.topMeasuredDepth==ev.topMeasuredDepth&&saved.bottomMeasuredDepth==ev.bottomMeasuredDepth
-        &&saved.inputSha256==ev.inputSha256 && saved.logFaciesTag==ev.logFaciesTag,"Local evidence changed");
+        &&saved.inputSha256==ev.inputSha256 && saved.logFaciesTag==ev.logFaciesTag
+        &&saved.evidenceType==ev.evidenceType && saved.evidenceDescription==ev.evidenceDescription,"Local evidence changed");
     GeologicalMap savedMap;check(db.readMap(mapId,savedMap,err)&&savedMap.mapName==map.mapName&&savedMap.stratigraphicNames==map.stratigraphicNames
         &&savedMap.sourceFile==map.sourceFile&&savedMap.georeferenceStatus==-1,"Local map changed");
     for(int i=0;i<blocked.size();++i){
         auto row=blocked[i].toObject();const auto key=str(row,"key");QJsonObject proof;
         if(key=="drillingBasics")proof={{"plannedTvd",head.headerDetails->plannedVerticalDepth},{"unit","m"}};
-        else if(key=="faciesEvidence")proof={{"code","LOCAL-01"},{"sourceSha256",facies->seed["sha256"]},{"bore","side-1"},{"top",saved.topMeasuredDepth},{"bottom",saved.bottomMeasuredDepth}};
+        else if(key=="faciesEvidence")proof={{"code",QString::fromStdString(saved.evidenceCode)},{"sourceSha256",facies->seed["sha256"]},{"bore","side-1"},{"top",saved.topMeasuredDepth},{"bottom",saved.bottomMeasuredDepth},
+            {"type",QString::fromStdString(saved.evidenceType)},{"description",QString::fromStdString(saved.evidenceDescription)},{"logTag",QString::fromStdString(saved.logFaciesTag)}};
         else if(key=="sedimentaryFacies")proof={{"mapId",QString::number(mapId)},{"name",QString::fromStdString(savedMap.mapName)},{"source",QString::fromStdString(savedMap.sourceFile)},{"georeferenceStatus",savedMap.georeferenceStatus}};
         else if(key=="exchangeMetadata")proof={{"resourceId",facies->report["resourceId"]},{"fileId",facies->report["fileId"]},{"logId",facies->report["logId"]},{"revision",facies->report["revision"]}};
         check(!proof.isEmpty(),"Unknown local-only group");row["localProof"]=proof;blocked[i]=row;
@@ -320,7 +329,7 @@ void exercise(const QStringList& args){
     db.closeProject();
     for(auto& item:cases)try{freeze(s.client,p,item);}
         catch(const std::exception& ex){throw std::runtime_error(item.binding.id+": "+ex.what());}
-    sendAll(s.client,p,c,cases);checkLocalOnly(p,well,cases,unregistered);
+    sendAll(s.client,p,c,cases);checkLocalOnly(p,well,cases,unregistered,manifest["localFieldSamples"].toObject());
     const auto localFields=reopenLocalFieldSamples(p,args[4],manifest["localFieldSamples"].toObject());
     QJsonArray results;for(auto& item:cases)results.append(item.report);
     write(args[5],{{"storeId",QString::fromStdString(p.storeId)},{"generation",QString::fromStdString(p.generation)},

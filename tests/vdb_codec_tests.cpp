@@ -6,6 +6,8 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QTemporaryDir>
 #include <QtEndian>
 #include <algorithm>
@@ -66,6 +68,9 @@ void layers() {
     auto top = std::find_if(fields.begin(),fields.end(),[](const VdbProperty& item){return item.projectRow == 27;});
     require(top != fields.end() && top->wireCode == "MD","project row alias");
     top->valueJson = "-16.50";
+    const auto thickness=std::ranges::find(fields,std::string_view("Measure_Thickness"),&VdbProperty::wireCode);
+    require(thickness!=fields.end() && thickness->valueJson=="17.25","computed input thickness");
+    thickness->valueJson="16.5";
     require(writeVdbJsonFile(f.profile,records,f.path("result"),f.error),f.error);
     const auto output = f.read("result");
     require(output.contains("\"MD\":-16.50") && !output.contains("Top_MD") && !output.contains("-17.25"),
@@ -215,6 +220,8 @@ void allDeclaredModels() {
             if (standard.valueType == "string" || standard.valueType == "String" || standard.valueType.empty())
                 token = "\"合成-001\"";
             if (standard.valueType == "date") token = "\"2024-02-29\"";
+            if (standard.code == "STRATA_LEVEL") token = "\"段\"";
+            if (standard.code == "Measure_Thickness" || standard.code == "Vertical_Thickness") token = "0";
             if (!expected.properties.empty()) document += ',';
             document.append('"').append(standard.code.data(),static_cast<qsizetype>(standard.code.size()));
             document.append("\":").append(QByteArray::fromStdString(token));
@@ -240,6 +247,27 @@ void allDeclaredModels() {
         }
     }
     require(downloads == 19 && uploads == 17,"active A01 groups including download-only JSON");
+}
+
+void checkBatch() {
+    std::string line;
+    while (std::getline(std::cin,line)) {
+        const auto request=QJsonDocument::fromJson(QByteArray::fromStdString(line)).object();
+        VdbCodecProfile profile;
+        profile.typeCode=request.value("code").toString().toStdString();
+        profile.layout=VdbJsonLayout::RecordArray;
+        profile.layoutEvidence="A02 model acceptance";
+        profile.datePattern="yyyy-MM-dd";
+        const auto* group=vdbDatasetByCode(profile.typeCode);
+        VdbDecodedFile result;
+        std::string error;
+        bool ok=false;
+        if (group)
+            ok=decodeVdbFile(profile,group->formats[0],request.value("file").toString().toStdString(),result,error);
+        else error="VdbDatasetUnknown";
+        const QJsonObject reply{{"ok",ok},{"error",QString::fromStdString(error)}};
+        std::cout<<QJsonDocument(reply).toJson(QJsonDocument::Compact).toStdString()<<std::endl;
+    }
 }
 
 // Read the actual Python simulator originals through the published SDK. Each
@@ -344,6 +372,7 @@ int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);
     try {
         const auto args=app.arguments();
+        if (args.size()==2 && args[1]=="--check-batch") {checkBatch();return 0;}
         if(args.size()==3 && args[1]=="--simulator-fixtures"){
             const QDir directory(args[2]);
             simulatorOriginal(directory,"SYN-01-strata.json","VDB_3",VdbFileFormat::Json);

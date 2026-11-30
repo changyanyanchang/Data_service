@@ -99,7 +99,7 @@ void seedMain(const WorkspaceRef& project,const QString& evidence){
     DataService db;std::string error;
     require(db.openProject(project.directory,error),error);
     const auto path=QDir(QString::fromStdString(project.directory)).filePath("local-MAIN.json");
-    const QByteArray data=R"([{"Well_Name":"SYN-01","Wellbore_Name":"MAIN","Strata_Name":"SYN-A","STRATA_LEVEL":"Group","MD":100.25,"Bottom_MD":108.75,"Longitude":117.0,"Latitude":30.0}])";
+    const QByteArray data=R"([{"Well_Name":"SYN-01","Wellbore_Name":"MAIN","Strata_Name":"SYN-A","STRATA_LEVEL":"组","MD":100.25,"Bottom_MD":108.75,"Longitude":117.0,"Latitude":30.0}])";
     QFile file(path);require(file.open(QIODevice::NewOnly|QIODevice::WriteOnly)&&file.write(data)==data.size()&&file.flush(),"Cannot seed fresh control");
     file.close();
     VdbCodecProfile profile;profile.typeCode="VDB_3";profile.layout=VdbJsonLayout::RecordArray;
