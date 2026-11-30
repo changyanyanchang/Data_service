@@ -96,6 +96,15 @@ static void multipart() {
 static void sessions() {
     Fixture f;
     auto t=TransportFixture::create(f.settings(),f.port());
+    f.expect("POST","/getTicket",response(R"({"code":1,"msg":"Credential not found; test-private-detail","data":null})"));
+    try{
+        t->authenticate();
+        demand(false,"Expected a rejected helper session");
+    }catch(const TransportError& e){
+        demand(e.kind()==TransportFailure::Authentication &&
+               QByteArray(e.what()).contains("helper rejected") && !QByteArray(e.what()).contains("private-detail"),
+               "Unrecognized helper failure exposed its details");
+    }
     f.login("http://127.0.0.1:1/unrelated");
     fails(TransportFailure::Configuration,[&]{t->authenticate();});
     fails(TransportFailure::Authentication,[&]{t->sources();});

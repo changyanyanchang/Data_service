@@ -32,7 +32,13 @@ std::optional<VdbProjectPreset> fixturePreset(const QString& directory,const pal
 
 std::string localHostChannel(const QString& projectPath){
     namespace sim=paleo::data::vdb::simulator;
-    const auto scope=QFileInfo(projectPath).canonicalFilePath().toUtf8()+'|'+QByteArray::number(sim::helperPort())+'|'+QByteArray::number(sim::apiPort());
+    auto scope=QFileInfo(projectPath).canonicalFilePath().toUtf8()+'|'+QByteArray::number(sim::helperPort())+'|'+QByteArray::number(sim::apiPort());
+    const auto settings=sim::settings();
+    // The detached agent inherits its trust profile on startup. Reuse it only for the same profile.
+    if(settings.trust!=paleo::data::vdb::TrustMode::DevelopmentHttp){
+        scope.append('\0').append(QByteArray::fromStdString(settings.trustAnchorFile));
+        scope.append('\0').append(QByteArray::fromStdString(settings.intermediateCaFile));
+    }
     return "sim-host-"+QCryptographicHash::hash(scope,QCryptographicHash::Sha256).toHex().left(16).toStdString();
 }
 

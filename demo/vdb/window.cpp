@@ -45,8 +45,13 @@ public:
         software_=makeField(QStringLiteral("登记软件编码"));version_=makeField(QStringLiteral("登记版本"));
         endpoint_=makeField(QStringLiteral("目标服务完整前缀"));
         trust_=new QComboBox;
+        trust_->setObjectName("vdbTrustMode");
+        endpoint_->setObjectName("vdbExpectedBaseUrl");
         if(local){
-            trust_->addItem(QStringLiteral("本机协议模拟"),int(TrustMode::DevelopmentHttp));
+            const auto mode=options_.fixedConnection->trust;
+            const auto name=mode==TrustMode::SiteHttps?QStringLiteral("本地 HTTPS（证书链）"):
+                mode==TrustMode::DevelopmentHttps?QStringLiteral("本地 HTTPS（测试自签证书）"):QStringLiteral("本地 HTTP");
+            trust_->addItem(name,int(mode));
         }else{
             trust_->addItem(QStringLiteral("中软测试 HTTPS"),int(TrustMode::DevelopmentHttps));
             trust_->addItem(QStringLiteral("海油 HTTPS"),int(TrustMode::SiteHttps));
@@ -87,7 +92,8 @@ public:
             trust_->setCurrentIndex(trust_->findData(settings.value("trust",int(TrustMode::DevelopmentHttps)).toInt()));
             updateCerts();
         }
-        probe_=new QPushButton(local?QStringLiteral("验证本地连接与数据集权限"):QStringLiteral("验证真实连接与数据集权限"));connectionBox->addWidget(probe_);
+        probe_=new QPushButton(local?QStringLiteral("验证本地连接与数据集权限"):QStringLiteral("验证真实连接与数据集权限"));
+        probe_->setObjectName("vdbVerifyConnection");connectionBox->addWidget(probe_);
         result_=new QPlainTextEdit;result_->setReadOnly(true);result_->setObjectName("vdbConnectionReport");
         if(!local)result_->setPlaceholderText(QStringLiteral("先在数智 CEC 登录，由平台为本软件下发工作站授权。"));
         connectionBox->addWidget(result_,1);
@@ -152,7 +158,14 @@ private:
                 };
                 if(report.downloadCatalogRead)list(QStringLiteral("下载方向数据集"),report.downloadTypeCodes);
                 if(report.uploadCatalogRead)list(QStringLiteral("上传方向数据集"),report.uploadTypeCodes);
-                if(report.failure)lines<<QStringLiteral("停在 %1，%2").arg(QString::fromStdString(report.failedStep),QString::fromStdString(report.reason));
+                if(report.failure){
+                    if(report.failedStep=="helper" && *report.failure==TransportFailure::Network)
+                        lines<<QStringLiteral("本机代理未能完成取票请求，请核对代理运行状态与 CEC 连接。");
+                    else if(report.failedStep=="helper" && *report.failure==TransportFailure::Authentication &&
+                            report.reason.find("Credential not found")!=std::string::npos)
+                        lines<<QStringLiteral("本机代理尚未收到授权，请核对 CEC 登录和平台授权下发。");
+                    lines<<QStringLiteral("停在 %1，%2").arg(QString::fromStdString(report.failedStep),QString::fromStdString(report.reason));
+                }
             }catch(const std::exception& e){lines<<QString::fromUtf8(e.what());}
             QMetaObject::invokeMethod(qApp,[view,lines]{
                 if(view){view->result_->setPlainText(lines.join('\n'));view->probe_->setEnabled(true);}

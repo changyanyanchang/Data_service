@@ -241,10 +241,16 @@ QJsonValue Transport::Impl::decoded(QNetworkReply* reply) {
     const auto obj = doc.object();
     const auto code = integer(obj.value("code"),"Invalid VDB business code");
     if (code!=0) {
-        // A helper may include credential context in its failure details.
-        QByteArray detail = isHelper ? QByteArray() : obj.value("msg").toString().toUtf8();
+        // The helper may return credential context. Only expose this known status.
+        if(isHelper){
+            const auto reason=obj.value("msg").toString().trimmed();
+            if(reason=="Credential not found")
+                throw TransportError(Failure::Authentication,"Workstation helper has no delegated credential (Credential not found)",200);
+            throw TransportError(Failure::Authentication,"Workstation helper rejected the request (code "+std::to_string(code)+")",200);
+        }
+        QByteArray detail = obj.value("msg").toString().toUtf8();
         if (!ticket.isEmpty()) detail.replace(ticket,"[redacted]");
-        throw TransportError(isHelper ? Failure::Authentication : Failure::RemoteFailure,
+        throw TransportError(Failure::RemoteFailure,
                              "VDB business failure " + std::to_string(code) + ": " + detail.left(512).toStdString(),200);
     }
     return obj.value("data");

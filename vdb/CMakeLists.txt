@@ -133,6 +133,13 @@ if(PDS_BUILD_TESTS)
           "${CMAKE_CURRENT_SOURCE_DIR}/../tests/vdb_site_sample.py" --simulator "${_vdb_simulator_tests}"
           --driver "$<TARGET_FILE:vdb_site_sample_tests>" --agent "$<TARGET_FILE:paleo_vdb_local_agent>" --tls ${profile})
         set_tests_properties(vdb_site_sample_https_${profile} PROPERTIES TIMEOUT 180)
+        if(EXISTS "${_vdb_simulator_tests}/handshake_flow.py")
+          add_test(NAME vdb_cec_panel_${profile} COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/../tests/vdb_handshake_panel.py" --simulator "${_vdb_simulator_tests}"
+            --panel "$<TARGET_FILE:vdb_host_window_tests>" --driver "$<TARGET_FILE:vdb_simulator_e2e>"
+            --agent "$<TARGET_FILE:paleo_vdb_local_agent>" --tls ${profile})
+          set_tests_properties(vdb_cec_panel_${profile} PROPERTIES TIMEOUT 240)
+        endif()
       endforeach()
     endif()
   endif()

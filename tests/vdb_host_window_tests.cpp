@@ -39,6 +39,60 @@ struct StopAgent{
     ~StopAgent(){try{paleo::data::vdb::WorkstationClient(channel).stopAgent();}catch(const std::exception&){}}
 };
 
+void checkHandshakeReport(QDialog& view,const QString& directory,const QString& expected){
+    using namespace paleo::data::vdb;
+    auto* result=control<QPlainTextEdit>(view,"vdbConnectionReport");
+    auto* trust=control<QComboBox>(view,"vdbTrustMode");
+    auto* endpoint=control<QLineEdit>(view,"vdbExpectedBaseUrl");
+    const auto base=QStringLiteral("https://127.0.0.1:%1/vdb/sim").arg(qEnvironmentVariable("PALEO_VDB_SIM_API_PORT"));
+    const bool chain=qEnvironmentVariableIsSet("PALEO_VDB_SIM_ISSUER");
+    check(trust->currentData().toInt()==int(chain?TrustMode::SiteHttps:TrustMode::DevelopmentHttps) &&
+          trust->currentText().contains("HTTPS") && endpoint->text()==base,"Displayed trust profile or endpoint does not match the HTTPS service");
+    waitFor([&]{return result->toPlainText().contains("停在 ") || result->toPlainText().contains("上传方向数据集");},
+            "Workstation connection probe did not finish");
+    const auto text=result->toPlainText();
+    if(expected=="ready"){
+        check(text.contains("下载方向数据集：21 项") && text.contains("上传方向数据集：19 项") &&
+              !text.contains("停在 "),"Workstation did not report both directional catalogs");
+        paleo::data::DataService db;
+        std::string error;
+        paleo::data::VdbBinding binding;
+        check(db.openProjectReadOnly(directory.toStdString(),error) &&
+              paleo::data::VdbProject(db).binding("sim-side-strata",binding,error) &&
+              QString::fromStdString(binding.environment)==base,"Prepared project did not retain its HTTPS registration");
+    }else{
+        check(!text.contains("下载方向数据集：") && !text.contains("上传方向数据集："),"Workstation reported a catalog despite failed handshake");
+        if(expected=="unavailable")
+            check(text.contains("停在 helper") && text.contains("本机代理未能完成取票请求"),"Missing helper availability diagnosis");
+        else if(expected=="unprovisioned")
+            check(text.contains("停在 helper") && text.contains("尚未收到授权"),"Missing delegated credential diagnosis");
+        else if(expected=="untrusted")
+            check(text.contains("停在 downloadCatalog") && text.contains("TLS"),"Failed TLS handshake was not distinguished from helper authentication");
+        else throw std::runtime_error("Unknown handshake test expectation");
+    }
+}
+
+void verifyHandshake(const QString& directory,const QString& expected){
+    using namespace paleo::data::vdb;
+    StopAgent stop{localHostChannel(directory)};
+    QWidget host;
+    auto* view=showLocalVdbWorkstation(&host,directory);
+    if(expected!="--interactive"){
+        checkHandshakeReport(*view,directory,expected);
+        return;
+    }
+    WorkstationClient client(stop.channel);
+    long long firstPid=0;
+    for(std::string stage;std::getline(std::cin,stage);){
+        if(firstPid)control<QPushButton>(*view,"vdbVerifyConnection")->click();
+        checkHandshakeReport(*view,directory,QString::fromStdString(stage));
+        const auto pid=client.status().processId;
+        check(pid>0 && (!firstPid || firstPid==pid),"A different workstation agent handled a later handshake step");
+        firstPid=pid;
+        std::cout<<"verified "<<stage<<std::endl;
+    }
+}
+
 void verify(const QString& directory,const QString& receiptPath,const QString& evidencePath){
     QFile receipt(receiptPath);check(receipt.open(QIODevice::ReadOnly),"Missing business receipt");
     const auto expected=QJsonDocument::fromJson(receipt.readAll()).object();
@@ -127,7 +181,11 @@ void verify(const QString& directory,const QString& receiptPath,const QString& e
 int main(int argc,char** argv){
     QApplication app(argc,argv);
     try{
-        const auto args=app.arguments();check(args.size()==4,"Expected PROJECT RECEIPT EVIDENCE");
+        const auto args=app.arguments();check(args.size()==4,"Expected PROJECT RECEIPT EVIDENCE or --handshake-panel PROJECT EXPECTATION");
+        if(args[1]=="--handshake-panel"){
+            verifyHandshake(QFileInfo(args[2]).canonicalFilePath(),args[3]);
+            return 0;
+        }
         verify(QFileInfo(args.at(1)).canonicalFilePath(),args.at(2),args.at(3));
         return 0;
     }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}

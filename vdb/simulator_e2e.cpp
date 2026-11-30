@@ -42,6 +42,15 @@ long long wellId(DataService& db){
     require(id.has_value(),"Confirmed simulator well identity absent");return *id;
 }
 WorkspaceRef prepare(const WorkstationClient& client,const AgentConnection& c,const QString& root){
+    const auto probe=client.inspectConnection(c.settings);
+    require(probe.helperVerified&&probe.downloadCatalogRead&&probe.uploadCatalogRead,
+        "Local simulator connection failed at "+probe.failedStep+" "+probe.reason);
+    for(const bool upload:{false,true}){
+        const auto choices=client.availableDatasets(c.settings,upload,upload?"":"sim-package-1");
+        require(std::any_of(choices.begin(),choices.end(),[](const auto& item){
+            return item.typeId=="sim-strata"&&item.typeCode=="VDB_3";
+        }),"Simulator registration did not grant strata transfer");
+    }
     DataService db;std::string error;
     const auto dir=root.toStdString();
     if(QFileInfo::exists(QDir(root).filePath("data.sqlite"))){
@@ -54,16 +63,6 @@ WorkspaceRef prepare(const WorkstationClient& client,const AgentConnection& c,co
     require(db.registerWellbore({{{id,"side-1"},"SIDE-1"}, ExternalWellboreKey{"simulator","sim-project","SYN-01-SIDE"}, {}},error),error);
     db.closeProject();
     const auto p=client.identifyProject(dir);
-    const auto probe=client.inspectConnection(c.settings);
-    require(probe.helperVerified&&probe.downloadCatalogRead&&probe.uploadCatalogRead,
-        "Local simulator connection failed at "+probe.failedStep+" "+probe.reason);
-    const auto checkCatalog=[&](bool up){
-        auto choices=client.availableDatasets(c.settings,up,up?"":"sim-package-1");
-        require(std::any_of(choices.begin(),choices.end(),[](const auto& item){
-            return item.typeId=="sim-strata"&&item.typeCode=="VDB_3";
-        }),"Simulator registration did not grant strata transfer");
-    };
-    checkCatalog(false);checkCatalog(true);
     VdbBinding b;b.id=bindingId;b.environment=c.settings.expectedBaseUrl;b.software=c.settings.software;
     b.softwareVersion=c.settings.softwareVersion;b.projectId="sim-project";b.typeId="sim-strata";
     b.registrationReference="Local simulator catalog VDB_3";b.downloadEnabled=b.uploadEnabled=true;
