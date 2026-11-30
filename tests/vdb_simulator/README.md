@@ -11,6 +11,8 @@
 python -B tests/vdb_simulator/open_window.py --build .\build-vdb --directory "$env:LOCALAPPDATA\PaleoVdbLocalDemo"
 ```
 
+本地入口打开数据底座主窗口，并从工具栏进入当前工区的“VDB 联调”。将 `--project <已有工区目录>` 加到上面的 Python 命令可直接打开现有数据库。只有默认的演示工区走样本准备流程。
+
 本地工作站使用单独构建的 `paleo_vdb_local_agent`，模拟取票地址为 `http://127.0.0.1:19876/getTicket`，模拟业务前缀为 `http://127.0.0.1:19877/vdb/sim`。登记软件为 `paleo-vdb-fixture`，版本为 `1.0.0`。项目为 `sim-project`，侧钻井筒演示绑定为 `sim-side-strata`。示例不需要 CEC 账号、VPN、手机验证码或现场证书。
 
 在窗口内核验当前工区后，选择下载方向、批次 `sim-package-1`、数据集 `sim-strata`、对象类型 `wellbore` 和对象 `SYN-01-SIDE`。将该对象关联到已声明的 `SYN-01 / SIDE-1` 井筒。接收完成后，打开对应修订可以查询和修改顶深。确认回传时使用新的稳定成果编号；界面和后台分别保存冻结修订号、转换状态和接收方核对结果。
@@ -29,6 +31,8 @@ python -B tests/vdb_simulator/open_window.py --build .\build-vdb --directory "$e
 资源 ID、转换日志 ID、文件 ID、场景批次和上传包 ID 各自有独立字段。合成资源 ID 均超过 JavaScript 可精确表示的整数范围，在线路上使用字符串。
 
 ## 运行验收
+
+全组验收先按工作站手册模拟一次凭据下发。新启动的本机代理最初返回 `Credential not found`。测试通过 `/save` 下发与本次模拟平台匹配的临时合成授权，再核对 `/getTicket` 返回的软件、版本及完整服务前缀。`helper-bootstrap.json` 保留步骤结果。测试使用每次新生成的合成票据，正式程序的授权仍由现场平台或中软提供。
 
 从仓库根目录运行逐组验收。两端服务自动选择本机空闲端口。带 `--output` 的命令要求一个新目录，以保留完整的工区数据库、模拟平台、命名输入和独立接收端下载的成果；在多配置构建中把两个程序路径换为配置子目录里的实际文件。
 

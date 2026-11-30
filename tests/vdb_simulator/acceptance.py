@@ -62,14 +62,18 @@ class LocalPeer:
             headers={"Authorization":"Bearer "+LOCAL_PLATFORM_SESSION})
 
 
-def start_server(tmp, helper_port, api_port, *, lose_first_submit_reply=True):
+def start_server(tmp, helper_port, api_port, *, lose_first_submit_reply=True, delegated_ticket=None):
     ready=tmp/"ready.json"
     command=[sys.executable,"-B",str(Path(__file__).with_name("server.py")),"--state",str(tmp/"platform"),
              "--helper-port",str(helper_port),"--port",str(api_port),"--ready-file",str(ready),
              "--wait-for-scene"]
     if lose_first_submit_reply:
         command.append("--lose-first-submit-reply")
-    server=subprocess.Popen(command,stdout=subprocess.DEVNULL)
+    env=None
+    if delegated_ticket is not None:
+        command.append("--wait-for-grant")
+        env=dict(os.environ, PALEO_VDB_TEST_DELEGATED_TICKET=delegated_ticket)
+    server=subprocess.Popen(command,stdout=subprocess.DEVNULL,env=env)
     try:
         for _ in range(200):
             if ready.exists():
@@ -104,9 +108,20 @@ def verify_received(peer):
     return hashlib.sha256(data).hexdigest()
 
 
-def run(driver, agent, tmp, helper_port, api_port):
+def run(driver, agent, tmp, helper_port, api_port, host_ui_verifier=None):
     server,ready=start_server(tmp,helper_port,api_port)
     try:
+        root=tmp/"project"
+        receipt=tmp/"receipt.json"
+        env=dict(os.environ, PALEO_VDB_SIM_HELPER_PORT=str(ready["helperPort"]), PALEO_VDB_SIM_API_PORT=str(ready["apiPort"]))
+        def drive(stage,output,*args):
+            subprocess.run([str(driver),stage,str(agent),str(root),str(output),*args],check=True,timeout=120,env=env)
+        drive("--seed-main",tmp/"main-before.json")
+        main_before=json.loads((tmp/"main-before.json").read_text(encoding="utf-8"))
+        check(main_before["bore"]=="main" and main_before["name"]=="SYN-A" and main_before["top"]==100.25
+              and main_before["bottom"]==108.75 and main_before["depthType"]=="MD" and main_before["unit"]=="m"
+              and all(int(main_before[k])>0 for k in ("wellId","sourceId","trackId","intervalId")),
+              "Independent main-bore control missing before scene push")
         peer=LocalPeer(ready["apiPort"])
         peer.login()
         check(peer.call("POST","/exchangeResource/oioToSoftware",{
@@ -115,23 +130,23 @@ def run(driver, agent, tmp, helper_port, api_port):
         published=peer.call("POST","/pushDataMsg/resourceList?pushDataBachId="+SCENE_BATCH)
         check(len(published)==1 and published[0]["resourceId"]==SIDE_ID and published[0]["status"]=="SUCCESS",
               "unexpected scene membership")
-        root=tmp/"project"
-        receipt=tmp/"receipt.json"
-        def drive(stage,*args):
-            env=os.environ.copy()
-            env["PALEO_VDB_SIM_HELPER_PORT"]=str(ready["helperPort"])
-            env["PALEO_VDB_SIM_API_PORT"]=str(ready["apiPort"])
-            subprocess.run([str(driver),stage,str(agent),str(root),str(receipt),*args],check=True,timeout=120,env=env)
-        drive("--exercise")
+        drive("--exercise",receipt)
+        check(json.loads(receipt.read_text(encoding="utf-8"))["mainBefore"]==main_before,
+              "Main-bore baseline changed between scene push and reception")
         # Simulated operator consults the independent platform's accepted-operation
         # journal after losing the response. This is deliberately outside the VDB API.
         db_path=(tmp/"platform"/"simulator.sqlite").as_uri()+"?mode=ro"
         with closing(sqlite3.connect(db_path,uri=True)) as db:
             rows=db.execute("SELECT id,type FROM logs WHERE direction='up' AND resource=?",(RESULT_ID,)).fetchall()
         check(len(rows)==1 and rows[0][1]=="sim-strata","operator could not establish unique external acceptance")
-        drive("--resume",rows[0][0])
+        drive("--resume",receipt,rows[0][0])
         digest=verify_received(peer)
-        drive("--ack","Independent local receiver verified SHA-256 "+digest)
+        drive("--ack",receipt,"Independent local receiver verified SHA-256 "+digest)
+        if host_ui_verifier:
+            subprocess.run([str(host_ui_verifier), str(root), str(receipt), str(tmp/"host-window.json")],
+                           check=True, timeout=90, env=env)
+        main_after=json.loads((tmp/"main-after.json").read_text(encoding="utf-8"))
+        check(main_after==main_before,"Main-bore control changed across side-bore edits, publication, or worker restart")
         with closing(sqlite3.connect(db_path,uri=True)) as db:
             summary=[dict(zip(("side","method","route","result","count"),r)) for r in db.execute(
                 "SELECT listener,method,route,outcome,count(*) FROM wire_audit GROUP BY 1,2,3,4 ORDER BY 1,2,3,4")]
@@ -140,7 +155,8 @@ def run(driver, agent, tmp, helper_port, api_port):
               "unexpected repeat submission after losing the reply")
         (tmp/"wire-summary.json").write_text(json.dumps(summary,indent=2),encoding="utf-8")
         return {"source":SIDE_ID,"result":RESULT_ID,"receiverMd":141.25,"localLaterMd":142.75,
-                "receiverSha256":digest,"submittedCopies":1,"status":"ReadBack"}
+                "receiverSha256":digest,"submittedCopies":1,"status":"ReadBack",
+                "mainBoreBeforeScene":main_before,"mainBoreAfterReadback":main_after}
     finally:
         server.terminate()
         server.wait(timeout=10)
@@ -150,15 +166,16 @@ if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--driver",required=True,type=Path)
     p.add_argument("--agent",required=True,type=Path)
+    p.add_argument("--host-ui-verifier",type=Path,help="verify the same project from the desktop toolbar")
     p.add_argument("--helper-port",type=int,default=19876)
     p.add_argument("--port",type=int,default=19877)
     p.add_argument("--output",type=Path,help="new directory for persistent acceptance evidence")
     args=p.parse_args()
     if args.output:
         args.output.mkdir(parents=True,exist_ok=False)
-        report=run(args.driver,args.agent,args.output.resolve(),args.helper_port,args.port)
+        report=run(args.driver,args.agent,args.output.resolve(),args.helper_port,args.port,args.host_ui_verifier)
         (args.output/"readback.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
     else:
         with tempfile.TemporaryDirectory(prefix="paleo-vdb-e2e-") as root:
-            report=run(args.driver,args.agent,Path(root),args.helper_port,args.port)
+            report=run(args.driver,args.agent,Path(root),args.helper_port,args.port,args.host_ui_verifier)
     print(json.dumps(report))

@@ -1,12 +1,16 @@
 #pragma once
 #include <QMainWindow>
+#include <QPointer>
 #include <atomic>
+#include <functional>
 #include "paleo_data/service.h"
+class QDialog;
 class QComboBox;class QListWidget;class QTableWidget;class QLineEdit;class QCheckBox;class QTabWidget;class QLabel;class QPushButton;class QProgressBar;class QThread;class QPlainTextEdit;class QAction;class CurvePlot;class ImagePreview;class QCloseEvent;class ApiDemoWidget;
 
 class MainWindow final : public QMainWindow {
 public:
-    explicit MainWindow(QWidget* parent=nullptr);
+    using WorkstationLauncher=std::function<QDialog*(QWidget*,const QString&)>;
+    explicit MainWindow(QWidget* parent=nullptr,WorkstationLauncher workstation={});
     ~MainWindow() override;
     bool openProjectPath(const QString& path, bool showFailureDialog=true);
     void selectKind(const QString& kind);
@@ -44,7 +48,9 @@ private:
     std::vector<QAction*> lockedActions_;
     long long pageOffset_=0,totalRows_=0;
     bool refreshing_=false,closeWhenIdle_=false;
-    void setupUi();
+    QPointer<QDialog> workstationDialog_;
+    QString workstationProject_;
+    void setupUi(WorkstationLauncher workstation);
     void newProject();
     void chooseOpenProject();
     void importDirectory();

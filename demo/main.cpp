@@ -1,4 +1,7 @@
 #include "mainwindow.h"
+#ifdef PDS_ENABLE_VDB_WINDOW
+#include "vdb/window.h"
+#endif
 #include "apidemo.h"
 #include <QApplication>
 #include <QCommandLineParser>
@@ -45,7 +48,12 @@ int main(int argc,char** argv){
     parser.addOption({"export-result",QStringLiteral("保存本次真实返回结果的 JSON 摘要"),"json"});
     parser.addOption({"tutorial-case",QStringLiteral("打开使用案例：0入门 / 1目录 / 2到9对应案例01到08"),"index"});
     parser.process(app);
-    MainWindow window;window.show();
+#ifdef PDS_ENABLE_VDB_WINDOW
+    MainWindow window(nullptr,[](QWidget* parent,const QString& project){return showVdbWorkstation(parent,project);});
+#else
+    MainWindow window;
+#endif
+    window.show();
     if(parser.isSet("project")&&!window.openProjectPath(parser.value("project"),!parser.isSet("smoke-ui")))return 2;
     if(parser.isSet("view")){window.showDataManager();window.selectKind(parser.value("view"));}
     if(parser.isSet("tab")){window.showDataManager();const QStringList names={"data","curve","image","sources","issues"};const int index=names.indexOf(parser.value("tab"));if(index<0)return 4;if(auto* tabs=window.findChild<QTabWidget*>("contentTabs"))tabs->setCurrentIndex(index);}

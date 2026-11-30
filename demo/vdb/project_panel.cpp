@@ -1,4 +1,5 @@
 #include "project_panel.h"
+#include "dataset_picker.h"
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
@@ -75,7 +76,10 @@ class ProjectPanel final:public QWidget{
     QTabWidget* tabs_;
     QPlainTextEdit* log_;
     QLineEdit *binding_,*projectId_,*workArea_,*typeId_,*typeCode_,*registration_,*manifest_;
-    QComboBox *source_,*package_,*inDataset_,*related_,*outDataset_;
+    QComboBox *source_,*package_,*related_;
+    VdbDatasetPicker *inDataset_,*outDataset_,*selectedPicker_=nullptr;
+    QPlainTextEdit* catalogDetails_;
+    QStringList catalogConnection_;
     QSpinBox *packagePage_,*member_,*offset_;
     QLineEdit *bot_,*bo_,*start_,*end_,*zone_,*owners_,*scan_,*rev_,*head_,*record_,*wire_,*editValue_;
     QLineEdit *resource_,*name_,*outBo_,*outBot_,*crs_,*receivers_,*logId_,*evidence_,*command_;
@@ -124,23 +128,40 @@ class ProjectPanel final:public QWidget{
         for(int col=0;col<values.size();++col)t->setItem(row,col,new QTableWidgetItem(values[col]));
     }
     void clearCatalogs(){
-        inDataset_->clear();outDataset_->clear();typeId_->clear();typeCode_->clear();
+        inDataset_->clear();outDataset_->clear();selectedPicker_=nullptr;
+        typeId_->clear();typeCode_->clear();catalogDetails_->clear();
+    }
+    void clearPicker(VdbDatasetPicker* picker){
+        picker->clear();
+        if(selectedPicker_==picker){
+            typeId_->clear();typeCode_->clear();catalogDetails_->clear();selectedPicker_=nullptr;
+        }
+    }
+    QStringList catalogConnection()const{
+        const auto s=connection_().settings;
+        return {q(s.software),q(s.softwareVersion),q(s.expectedBaseUrl),QString::number(int(s.trust)),
+                q(s.trustAnchorFile),q(s.intermediateCaFile)};
+    }
+    void showEvent(QShowEvent* event) override{
+        QWidget::showEvent(event);
+        const auto current=catalogConnection();
+        if(!catalogConnection_.isEmpty() && catalogConnection_!=current){
+            clearCatalogs();source_->clear();package_->clear();related_->clear();
+            related_->addItem("常规回传");receivers_->clear();note("连接身份已更改，请重新读取授权。");
+        }
+        catalogConnection_=current;
     }
     void datasets(bool upload){
         const auto p=package_->currentData().toString().toStdString(),r=related_->currentData().toString().toStdString();
         const auto s=connection_().settings;
+        const auto context=catalogConnection();
+        auto* picker=upload?outDataset_:inDataset_;
+        clearPicker(picker);
         run([=,this](const auto& client){
             auto list=client.availableDatasets(s,upload,upload?std::string():p,upload?r:std::string());
             return [=,this]{
-                auto* c=upload?outDataset_:inDataset_;QSignalBlocker blocker(c);c->clear();c->addItem("请选择");
-                for(const auto& d:list){
-                    c->addItem(q(d.name)+" · "+q(d.typeCode),QStringList{q(d.typeId),q(d.typeCode)});
-                    QStringList fields;
-                    for(const auto& group:d.metadata)for(const auto& field:group.fields)
-                        fields<<QString("%1 · %2 (%3) %4").arg(q(group.bot),q(field.code),q(field.type),field.required?"必填":"选填");
-                    c->setItemData(c->count()-1,fields,Qt::UserRole+1);
-                }
-                note(QString("已读取 %1 个授权数据集。").arg(list.size()));
+                if(catalogConnection()!=context){note("连接身份已更改，请重新读取授权。");return;}
+                note(picker->replaceCatalog(list));
             };
         });
     }
@@ -151,7 +172,7 @@ class ProjectPanel final:public QWidget{
             return [=,this]{
                 QSignalBlocker blocked(package_);package_->clear();package_->addItem("按时间范围");
                 for(const auto& p:list.records)package_->addItem(q(p.name),q(p.id));
-                inDataset_->clear();note(QString("上传记录共 %1 条，当前第 %2 页。").arg(list.total).arg(list.current));
+                clearPicker(inDataset_);note(QString("上传记录共 %1 条，当前第 %2 页。").arg(list.total).arg(list.current));
             };
         });
     }
@@ -219,7 +240,7 @@ public:
         auto* bar=new QHBoxLayout;identity_=new QLabel(directory_);identity_->setTextInteractionFlags(Qt::TextSelectableByMouse);
         auto* verify=new QPushButton("核验当前工区");bar->addWidget(identity_,1);bar->addWidget(verify);layout->addLayout(bar);
         tabs_=new QTabWidget;layout->addWidget(tabs_,1);
-        log_=new QPlainTextEdit;log_->setReadOnly(true);log_->setMaximumHeight(105);layout->addWidget(log_);
+        log_=new QPlainTextEdit;log_->setObjectName("vdbExchangeLog");log_->setReadOnly(true);log_->setMaximumHeight(105);layout->addWidget(log_);
         buildBinding();buildReceive();buildResults();buildSend();
         if(preset_){
             const auto& s=preset_->scope;
@@ -266,17 +287,25 @@ void ProjectPanel::buildBinding(){
     package_=combo(f,"历史上传记录");button(f,"读取上传记录",[this]{readPackages();});
     connect(source_,&QComboBox::activated,this,[this](int){package_->clear();clearCatalogs();packagePage_->setValue(1);readPackages();});
     connect(package_,&QComboBox::activated,this,[this](int){clearCatalogs();datasets(false);});
-    inDataset_=combo(f,"下载数据集");button(f,"读取下载授权",[this]{datasets(false);});
+    inDataset_=new VdbDatasetPicker(VdbDirection::Download);f->addRow("下载数据集",inDataset_);button(f,"读取下载授权",[this]{datasets(false);});
     related_=combo(f,"直发目标软件");related_->addItem("常规回传");
     button(f,"读取可直发软件",[this]{auto s=connection_().settings;run([=,this](const auto& c){
         auto list=c.availableSoftware(s,true);return [=,this]{QSignalBlocker blocked(related_);related_->clear();related_->addItem("常规回传");
-            for(const auto& x:list)related_->addItem(q(x.name),q(x.id));outDataset_->clear();note("请选择目标软件后读取上传授权。");};});});
-    connect(related_,&QComboBox::activated,this,[this](int){outDataset_->clear();receivers_->clear();datasets(true);});
-    outDataset_=combo(f,"上传数据集");button(f,"读取上传授权",[this]{datasets(true);});
+            for(const auto& x:list)related_->addItem(q(x.name),q(x.id));clearPicker(outDataset_);note("请选择目标软件后读取上传授权。");};});});
+    connect(related_,&QComboBox::activated,this,[this](int){receivers_->clear();datasets(true);});
+    outDataset_=new VdbDatasetPicker(VdbDirection::Upload);f->addRow("上传数据集",outDataset_);button(f,"读取上传授权",[this]{datasets(true);});
     typeId_=field(f,"已选数据集 ID");typeCode_=field(f,"已选数据集编码");
+    catalogDetails_=new QPlainTextEdit;catalogDetails_->setReadOnly(true);catalogDetails_->setMaximumHeight(100);
+    f->addRow("所选平台授权",catalogDetails_);
+    for(auto* identity:{typeId_,typeCode_})connect(identity,&QLineEdit::textEdited,this,[this]{
+        if(selectedPicker_)selectedPicker_->setCurrentIndex(0);
+        selectedPicker_=nullptr;catalogDetails_->clear();
+    });
     for(auto* c:{inDataset_,outDataset_})connect(c,&QComboBox::activated,this,[this,c](int){
-        auto fields=c->currentData().toStringList();typeId_->setText(fields.value(0));typeCode_->setText(fields.value(1));
-        note(c->currentData(Qt::UserRole+1).toStringList().join('\n'));
+        const auto identity=c->selectedIdentity();
+        selectedPicker_=identity.isEmpty()?nullptr:c;
+        typeId_->setText(identity.value(0));typeCode_->setText(identity.value(1));
+        catalogDetails_->setPlainText(c->selectedDetails());
     });
     registration_=field(f,"登记依据");manifest_=field(f,"多成员清单依据");
     auto down=ProfileFields(f,"下载"),up=ProfileFields(f,"上传");
@@ -306,6 +335,7 @@ void ProjectPanel::buildReceive(){
     button(f,"发现下一页",[this]{auto p=project_;auto s=connection_();auto filter=scope();auto scan=value(scan_);
         run([=,this](const auto& c){const auto done=c.discover(p,s,scan,filter);return message(this,done?"本次范围已扫描完毕。":"本页已保存，可继续下一页。");});});
     inbox_=table(f,{"任务","资源","对象","状态","修订","诊断"});
+    inbox_->setObjectName("vdbInbox");
     button(f,"刷新接收任务",[this]{loadInbox(0);});button(f,"下一页接收任务",[this]{if(!inRows_.empty())loadInbox(inRows_.back().id);});
     owners_=field(f,"已核验的井筒归属","按文件内井顺序填 井ID/井筒键，半角逗号分隔");
     button(f,"推进选中任务",[this]{auto p=project_;auto t=incoming();auto s=connection_();auto owners=ownerRefs();
@@ -334,9 +364,11 @@ void ProjectPanel::buildReceive(){
 }
 void ProjectPanel::buildResults(){
     auto* f=tab("工区成果与冲突");rev_=field(f,"待查看修订");head_=field(f,"对照的当前修订");
+    rev_->setObjectName("vdbRevision");head_->setObjectName("vdbBaseline");
     member_=new QSpinBox;member_->setRange(0,100000);f->addRow("成员序号（从 0 开始）",member_);
     offset_=new QSpinBox;offset_->setRange(0,2147483647);f->addRow("首条记录（从 0 开始）",offset_);
     auto* values=new QPlainTextEdit;values->setReadOnly(true);f->addRow(values);
+    values->setObjectName("vdbRevisionValues");
     button(f,"读取并对照修订",[=,this]{
         auto p=project_;auto wanted=id(rev_);auto member=member_->value();auto first=offset_->value();
         const auto other=head_->text().trimmed().isEmpty()?0:id(head_);
@@ -402,6 +434,7 @@ void ProjectPanel::buildSend(){
         run([=,this](const auto& c){auto j=c.confirmResult(p,cmd,version,t);return message(this,QString("已冻结修订 %1，回传任务 %2。").arg(j.revision).arg(j.id));});
     });
     jobs_=table(f,{"任务","成果","修订","状态","转换日志","诊断"});
+    jobs_->setObjectName("vdbJobs");
     button(f,"刷新回传任务",[this]{loadJobs(0);});button(f,"下一页回传任务",[this]{if(!outRows_.empty())loadJobs(outRows_.back().id);});
     button(f,"推进所选回传任务",[this]{auto p=project_;auto s=connection_();auto ids=selectedJobs();
         if(QMessageBox::question(this,"发送或查询转换",QString("推进选中的 %1 个回传任务？").arg(ids.size()))!=QMessageBox::Yes)return;

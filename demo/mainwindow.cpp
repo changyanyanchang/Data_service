@@ -1,7 +1,4 @@
 #include "mainwindow.h"
-#ifdef PDS_ENABLE_VDB_WINDOW
-#include "vdb/window.h"
-#endif
 #include "plotwidgets.h"
 #include "apidemo.h"
 #include <QAction>
@@ -69,17 +66,27 @@ int countForKind(const WellSummary& w,const std::string& kind){
 }
 }
 
-MainWindow::MainWindow(QWidget* parent):QMainWindow(parent){setupUi();setWindowTitle(QStringLiteral("多源数据服务 · 独立原型"));resize(1360,900);statusBar()->showMessage(QStringLiteral("新建或打开工区，即可开始导入—核对—保存—修改—查询"));}
+MainWindow::MainWindow(QWidget* parent,WorkstationLauncher workstation):QMainWindow(parent){setupUi(std::move(workstation));setWindowTitle(QStringLiteral("多源数据服务 · 独立原型"));resize(1360,900);statusBar()->showMessage(QStringLiteral("新建或打开工区，即可开始导入—核对—保存—修改—查询"));}
 MainWindow::~MainWindow(){cancelled_=true;if(worker_&&worker_->isRunning())worker_->wait();}
 void MainWindow::closeEvent(QCloseEvent* e){if((worker_&&worker_->isRunning())||(apiDemo_&&apiDemo_->isRunning())){cancelled_=true;apiDemo_->requestCancel();closeWhenIdle_=true;statusBar()->showMessage(QStringLiteral("已请求取消，后台任务结束后自动关闭"));e->ignore();return;}QMainWindow::closeEvent(e);}
-void MainWindow::setupUi(){
+void MainWindow::setupUi(WorkstationLauncher workstation){
     auto* bar=addToolBar(QStringLiteral("工区"));bar->setMovable(false);
     auto action=[&](const QString& text,const char* name,const std::function<void()>& fn){auto* a=bar->addAction(text);a->setObjectName(QString::fromLatin1(name));connect(a,&QAction::triggered,this,fn);lockedActions_.push_back(a);return a;};
     action(QStringLiteral("新建工区"),"newProject",[this]{newProject();});
     action(QStringLiteral("打开工区"),"openProject",[this]{chooseOpenProject();});
-#ifdef PDS_ENABLE_VDB_WINDOW
-    action(QStringLiteral("VDB 联调"),"vdbWorkstation",[this]{showVdbWorkstation(this,q(service_.projectPath()));});
-#endif
+    if(workstation)action(QStringLiteral("VDB 联调"),"vdbWorkstation",[this,open=std::move(workstation)]{
+        const auto path=q(service_.projectPath());
+        QDialog* dialog=nullptr;
+        try{dialog=open(this,path);}catch(const std::exception& error){showError(error.what());return;}
+        if(!dialog || workstationDialog_==dialog)return;
+        workstationDialog_=dialog;
+        workstationProject_=path;
+        connect(dialog,&QDialog::finished,this,[this,dialog,path]{
+            if(workstationDialog_==dialog)workstationDialog_.clear();
+            if(!path.isEmpty() && q(service_.projectPath())==path && !(worker_&&worker_->isRunning()))
+                refreshAll();
+        });
+    });
     action(QStringLiteral("导入目录"),"importDirectory",[this]{importDirectory();});
     action(QStringLiteral("刷新"),"refresh",[this]{if(ready())refreshAll();});
     action(QStringLiteral("备份数据库"),"backupDatabase",[this]{backupDatabase();});
@@ -155,7 +162,9 @@ void MainWindow::refreshWellSelector(long long preferred){
     const int selected=wellBox_->findData(QVariant::fromValue<qlonglong>(preferred));wellBox_->setCurrentIndex(selected>=0?selected:0);
     wellSummaryLabel_->setText(QStringLiteral("%1 口井：%2 口有曲线，%3 口暂无曲线。\n井可仅含坐标、时深等资料。").arg(wells_.size()).arg(withCurves).arg(wells_.size()-withCurves)+(byWell?QStringLiteral("\n当前类型：%1 口井有资料。").arg(available):QString()));
 }
-void MainWindow::refreshAll(){if(service_.projectPath().empty())return;const long long selected=currentWellId();std::string error;if(!service_.listWells(wells_,error)){showError(error);return;}refreshWellSelector(selected);projectLabel_->setText("  "+q(service_.projectName())+"  ");projectLabel_->setToolTip(q(service_.projectPath()));setWindowTitle(q(service_.projectName())+QStringLiteral(" — 多源数据服务原型"));refreshEntries();refreshSourcesAndIssues();apiDemo_->setProjectPath(q(service_.projectPath()));statusBar()->showMessage(QStringLiteral("已打开 %1 · %2 口井").arg(q(service_.projectName())).arg(wells_.size()));}
+void MainWindow::refreshAll(){
+    if(workstationDialog_ && workstationProject_!=q(service_.projectPath()))workstationDialog_->close();
+    if(service_.projectPath().empty())return;const long long selected=currentWellId();std::string error;if(!service_.listWells(wells_,error)){showError(error);return;}refreshWellSelector(selected);projectLabel_->setText("  "+q(service_.projectName())+"  ");projectLabel_->setToolTip(q(service_.projectPath()));setWindowTitle(q(service_.projectName())+QStringLiteral(" — 多源数据服务原型"));refreshEntries();refreshSourcesAndIssues();apiDemo_->setProjectPath(q(service_.projectPath()));statusBar()->showMessage(QStringLiteral("已打开 %1 · %2 口井").arg(q(service_.projectName())).arg(wells_.size()));}
 std::string MainWindow::currentKind()const{return u(kindBox_->currentData().toString());}
 long long MainWindow::currentWellId()const{return wellBox_->currentData().toLongLong();}
 const DataEntry* MainWindow::currentEntry()const{const int row=entryList_->currentRow();return row>=0&&row<static_cast<int>(entries_.size())?&entries_[row]:nullptr;}

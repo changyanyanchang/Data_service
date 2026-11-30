@@ -5,6 +5,7 @@ import hashlib
 import http.client
 import json
 import os
+import secrets
 import sqlite3
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from pathlib import Path
 from acceptance import LocalPeer, check, start_server
 from fixtures import fixture_manifest, group_resources
 from group_expectations import FIELDS, GROUPS, STANDARD_FIELDS
+from server import FIXTURE_LOGIN
 from store import PACKAGE, PROJECT, SCENARIO, SCENE_BATCH, SOFTWARE, VERSION
 
 
@@ -68,14 +70,39 @@ def prepare_inputs(root):
     return inputs
 
 
-def software_peer(ready):
+def helper_request(ready, path, payload):
     with closing(http.client.HTTPConnection("127.0.0.1", ready["helperPort"], timeout=10)) as connection:
-        payload = json.dumps({"software": SOFTWARE, "softwareVersion": VERSION})
-        connection.request("POST", "/getTicket", payload, {"Content-Type": "application/json"})
+        connection.request("POST", path, json.dumps(payload), {"Content-Type": "application/json"})
         response = connection.getresponse()
-        value = json.loads(response.read())
-        check(response.status == 200 and value["code"] == 0 and value["data"]["domain"] == ready["base"],
-              "Synthetic helper did not grant the intended local platform")
+        check(response.status == 200, f"Helper {path} HTTP {response.status}")
+        return json.loads(response.read())
+
+
+def provision_helper(ready, ticket, root):
+    identity = {"software": SOFTWARE, "softwareVersion": VERSION}
+    def missing():
+        reply = helper_request(ready, "/getTicket", identity)
+        check(reply["code"] == 1 and reply["msg"] == "Credential not found", "Unexpected unprovisioned helper state")
+    missing()
+    grant = {"domain": ready["base"], "ticket": ticket, "loginName": FIXTURE_LOGIN}
+    # A grant for a different path must not provision this workstation.
+    check(helper_request(ready, "/save", dict(grant, domain=ready["base"] + "/other"))["code"] == 1,
+          "Helper accepted an unregistered target")
+    missing()
+    check(helper_request(ready, "/save", grant)["code"] == 0, "Local grant rejected")
+    reply = helper_request(ready, "/getTicket", identity)
+    check(reply["code"] == 0 and all(reply["data"].get(k) == v for k,v in identity.items())
+          and reply["data"]["domain"] == ready["base"] and reply["data"]["ticket"] == ticket,
+          "Helper returned a different delegated session")
+    save(root / "helper-bootstrap.json", dict(identity, base=ready["base"], initial="Credential not found",
+         wrongTargetRejected=True, saved=True, verifiedTicket=True))
+
+
+def software_peer(ready):
+    value = helper_request(ready, "/getTicket", {"software": SOFTWARE, "softwareVersion": VERSION})
+    check(value["code"] == 0 and value["data"]["domain"] == ready["base"]
+          and value["data"]["software"] == SOFTWARE and value["data"]["softwareVersion"] == VERSION
+          and isinstance(value["data"]["ticket"], str) and value["data"]["ticket"], "Invalid local helper session")
     client = LocalPeer(ready["apiPort"])
     client.ticket = value["data"]["ticket"]
     return client
@@ -295,8 +322,10 @@ def record_field_coverage(root, inputs):
 
 def run(driver, agent, root):
     inputs = prepare_inputs(root)
-    server, ready = start_server(root, 0, 0, lose_first_submit_reply=False)
+    grant = secrets.token_urlsafe(32)
+    server, ready = start_server(root, 0, 0, lose_first_submit_reply=False, delegated_ticket=grant)
     try:
+        provision_helper(ready, grant, root)
         blocked = scene_and_catalogs(inputs, ready, root)
         env = dict(os.environ, PALEO_VDB_SIM_HELPER_PORT=str(ready["helperPort"]), PALEO_VDB_SIM_API_PORT=str(ready["apiPort"]))
         def drive(action, *files):

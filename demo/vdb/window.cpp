@@ -88,7 +88,7 @@ public:
             updateCerts();
         }
         probe_=new QPushButton(local?QStringLiteral("验证本地连接与数据集权限"):QStringLiteral("验证真实连接与数据集权限"));connectionBox->addWidget(probe_);
-        result_=new QPlainTextEdit;result_->setReadOnly(true);
+        result_=new QPlainTextEdit;result_->setReadOnly(true);result_->setObjectName("vdbConnectionReport");
         if(!local)result_->setPlaceholderText(QStringLiteral("先在数智 CEC 登录，由平台为本软件下发工作站授权。"));
         connectionBox->addWidget(result_,1);
 #ifdef Q_OS_WIN
@@ -162,10 +162,10 @@ private:
     }
 };
 }
-void showVdbWorkstation(QWidget* parent,const QString& projectPath,VdbWindowOptions options){
+QDialog* showVdbWorkstation(QWidget* parent,const QString& projectPath,VdbWindowOptions options){
     if(auto* old=parent?parent->findChild<QDialog*>("vdbWorkstationWindow"):nullptr){
-        if(old->property("projectPath")==projectPath){old->show();old->raise();old->activateWindow();return;}
+        if(old->property("projectPath")==projectPath && old->isVisible()){old->raise();old->activateWindow();return old;}
         old->close();
     }
-    auto* window=new WorkstationDialog(parent,projectPath,std::move(options));window->show();
+    auto* window=new WorkstationDialog(parent,projectPath,std::move(options));window->show();return window;
 }

@@ -3,6 +3,7 @@
 #include <QString>
 #include <optional>
 class QWidget;
+class QDialog;
 struct VdbProjectPreset {
     paleo::data::VdbBinding binding;
     paleo::data::vdb::ReceiveScope scope;
@@ -14,4 +15,4 @@ struct VdbWindowOptions {
     std::optional<paleo::data::vdb::TransportSettings> fixedConnection;
     std::optional<VdbProjectPreset> projectPreset;
 };
-void showVdbWorkstation(QWidget* parent,const QString& projectPath,VdbWindowOptions options={});
+QDialog* showVdbWorkstation(QWidget* parent,const QString& projectPath,VdbWindowOptions options={});

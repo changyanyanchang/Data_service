@@ -3,6 +3,7 @@
 #include "paleo_data/vdb_workstation.h"
 #include "simulator_profile.h"
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDeadlineTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -70,13 +71,59 @@ WorkspaceRef prepare(const WorkstationClient& client,const AgentConnection& c,co
     b.downloadModel.layoutEvidence="Simulator strata fixture JSON record array v1";b.uploadModel=b.downloadModel;
     client.bindProject(p,b);return p;
 }
-void nativeValues(const WorkspaceRef& project,double md){
+void writeObject(const QString& path,const QJsonObject& object){
+    QFile file(path);
+    require(file.open(QIODevice::NewOnly|QIODevice::WriteOnly),"Evidence destination must be a new file");
+    const auto data=QJsonDocument(object).toJson();
+    require(file.write(data)==data.size() && file.flush(),"Cannot save acceptance evidence");
+}
+QJsonObject mainSnapshot(const WorkspaceRef& project){
     DataService db;std::string error;
     require(db.openProjectReadOnly(project.directory,error),error);
     const auto well=wellId(db);
     std::vector<WellboreObjectRef> tracks;
     require(db.listWellboreObjects({well,"main"},WellboreObjectKind::IntervalTrack,0,8,tracks,error),error);
-    require(tracks.empty(),"Main bore unexpectedly received side-bore data");
+    if(tracks.empty())return {}; // Earlier acceptance workspaces have no main-bore control.
+    require(tracks.size()==1,"Unexpected number of main-bore tracks");
+    const auto& track=tracks.front();
+    std::vector<IntervalRecord> rows;IntervalTrack info;
+    require(db.readIntervalTrackInfo(track.id,info,error) && db.readIntervals(track.id,Missing,Missing,rows,error),error);
+    require(rows.size()==1,"Main-bore control interval changed");
+    const auto& row=rows.front();
+    return {{"wellId",QString::number(well)},{"bore","main"},{"sourceId",QString::number(track.sourceId)},
+            {"trackId",QString::number(track.id)},{"intervalId",QString::number(row.id)},
+            {"track",QString::fromStdString(info.trackName)},{"name",QString::fromStdString(row.value.intervalName)},
+            {"depthType",QString::fromStdString(info.depthInfo.depthType)},{"unit",QString::fromStdString(info.depthInfo.depthUnit)},
+            {"top",row.value.topDepth},{"bottom",row.value.bottomDepth}};
+}
+void seedMain(const WorkspaceRef& project,const QString& evidence){
+    DataService db;std::string error;
+    require(db.openProject(project.directory,error),error);
+    const auto path=QDir(QString::fromStdString(project.directory)).filePath("local-MAIN.json");
+    const QByteArray data=R"([{"Well_Name":"SYN-01","Wellbore_Name":"MAIN","Strata_Name":"SYN-A","STRATA_LEVEL":"Group","MD":100.25,"Bottom_MD":108.75,"Longitude":117.0,"Latitude":30.0}])";
+    QFile file(path);require(file.open(QIODevice::NewOnly|QIODevice::WriteOnly)&&file.write(data)==data.size()&&file.flush(),"Cannot seed fresh control");
+    file.close();
+    VdbCodecProfile profile;profile.typeCode="VDB_3";profile.layout=VdbJsonLayout::RecordArray;
+    profile.layoutEvidence="Local acceptance control file";
+    VdbDecodedFile decoded;
+    require(decodeVdbFile(profile,VdbFileFormat::Json,path.toStdString(),decoded,error),error);
+    long long source=0;
+    const auto digest=QCryptographicHash::hash(data,QCryptographicHash::Sha256).toHex().toStdString();
+    require(db.importBoundPreparedFile(path.toStdString(),"local:main-control","local-MAIN.json",digest,
+            decoded.model,{{wellId(db),"main"}},source,error),error);
+    db.closeProject();
+    const auto before=mainSnapshot(project);
+    require(source>0 && before["sourceId"].toString()==QString::number(source) && before["name"]=="SYN-A"
+            && before["top"]==100.25 && before["bottom"]==108.75 && before["depthType"]=="MD" && before["unit"]=="m",
+            "Invalid main-bore control before delivery");
+    writeObject(evidence,before);
+}
+void nativeValues(const WorkspaceRef& project,double md,const QJsonObject& mainBefore){
+    require(mainSnapshot(project)==mainBefore,"Side-bore publication changed main-bore identity or values");
+    DataService db;std::string error;
+    require(db.openProjectReadOnly(project.directory,error),error);
+    const auto well=wellId(db);
+    std::vector<WellboreObjectRef> tracks;
     require(db.listWellboreObjects({well,"side-1"},WellboreObjectKind::IntervalTrack,0,8,tracks,error),error);
     require(tracks.size()==1,"Expected exactly one published side-bore interval track");
     std::vector<IntervalRecord> values;IntervalTrack info;
@@ -96,23 +143,23 @@ void revisionValue(const WorkstationClient& client,const WorkspaceRef& p,long lo
     const auto md=std::find_if(values.begin(),values.end(),[](const auto& f){return f.wireCode=="MD";});
     require(md!=values.end()&&std::stod(md->valueJson)==expected,"Revision returned different MD");
 }
-struct Receipt { long long job=0,a=0,b=0; };
+struct Receipt { long long job=0,a=0,b=0; QJsonObject mainBefore; };
 void writeReceipt(const QString& path,const WorkspaceRef& p,const Receipt& r){
-    QFile f(path);require(f.open(QIODevice::NewOnly|QIODevice::WriteOnly),"A new receipt is required");
     const QJsonObject item{{"storeId",QString::fromStdString(p.storeId)},{"generation",QString::fromStdString(p.generation)},
         {"jobId",QString::number(r.job)},{"revisionA",QString::number(r.a)},{"revisionB",QString::number(r.b)},
-        {"sourceResourceId",resource},{"resultId",resultId},{"binding",bindingId},{"MD_A",141.25},{"MD_B",142.75}};
-    const auto json=QJsonDocument(item).toJson();require(f.write(json)==json.size()&&f.flush(),"Cannot save receipt");
+        {"sourceResourceId",resource},{"resultId",resultId},{"binding",bindingId},{"MD_A",141.25},{"MD_B",142.75},{"mainBefore",r.mainBefore}};
+    writeObject(path,item);
 }
 Receipt readReceipt(const QString& path,const WorkspaceRef& p){
     QFile f(path);require(f.open(QIODevice::ReadOnly)&&f.size()<65536,"Missing/oversize receipt");
     const auto item=QJsonDocument::fromJson(f.readAll()).object();
     require(item["storeId"].toString().toStdString()==p.storeId&&item["generation"].toString().toStdString()==p.generation
         &&item["resultId"].toString()==resultId,"Receipt belongs to a different model or target");
-    Receipt r{item["jobId"].toString().toLongLong(),item["revisionA"].toString().toLongLong(),item["revisionB"].toString().toLongLong()};
+    Receipt r{item["jobId"].toString().toLongLong(),item["revisionA"].toString().toLongLong(),item["revisionB"].toString().toLongLong(),item["mainBefore"].toObject()};
     require(r.job>0&&r.a>0&&r.b>r.a,"Invalid receipt identifiers");return r;
 }
 void exercise(const WorkstationClient& client,const WorkspaceRef& p,const AgentConnection& c,const QString& receipt){
+    const auto mainBefore=mainSnapshot(p);
     auto incorrect=c.settings;
     const auto reject=[&](const TransportSettings& settings){
         const auto probe=client.inspectConnection(settings);
@@ -137,13 +184,14 @@ void exercise(const WorkstationClient& client,const WorkspaceRef& p,const AgentC
         catch(const TransportError& e){if(std::string(e.what()).find("VdbReceiveRetryDeferred")==std::string::npos)throw;}
         QThread::msleep(250);
     }
-    require(received>0,"Timed out waiting for local conversion");nativeValues(p,140.50);
-    const auto a=client.editResult(p,received,{{0,0,"MD","141.25"}});nativeValues(p,141.25);
+    require(received>0,"Timed out waiting for local conversion");nativeValues(p,140.50,mainBefore);
+    const auto a=client.editResult(p,received,{{0,0,"MD","141.25"}});nativeValues(p,141.25,mainBefore);
     VdbSendOptions send;send.bindingId=bindingId;send.localResourceId=resultId;send.name="SYN-01 SIDE-1 revision A";
     send.bo="SYN-01-SIDE";send.bot="wellbore";send.crs="EPSG:4326";send.memberNames={memberName};
     const auto frozen=client.confirmResult(p,"confirm-side-A",a.revisionId,send);
+    nativeValues(p,141.25,mainBefore);
     const auto b=client.editResult(p,a.revisionId,{{0,0,"MD","142.75"}});
-    nativeValues(p,142.75);revisionValue(client,p,a.revisionId,141.25);revisionValue(client,p,b.revisionId,142.75);
+    nativeValues(p,142.75,mainBefore);revisionValue(client,p,a.revisionId,141.25);revisionValue(client,p,b.revisionId,142.75);
     auto current=job(client,p,frozen.id);
     for(int step=0;step<12&&(current.stage==VdbJobStage::Ready||current.stage==VdbJobStage::Uploading);++step){
         try{client.sendStep(p,c,{frozen.id});}
@@ -151,15 +199,19 @@ void exercise(const WorkstationClient& client,const WorkspaceRef& p,const AgentC
         current=job(client,p,frozen.id);
     }
     require(current.stage==VdbJobStage::SubmissionUnknown&&current.revision==a.revisionId,"Lost submission did not enter reconciliation for A");
-    writeReceipt(receipt,p,{frozen.id,a.revisionId,b.revisionId});
+    writeReceipt(receipt,p,{frozen.id,a.revisionId,b.revisionId,mainBefore});
 }
 }
 int main(int argc,char** argv){
     QCoreApplication app(argc,argv);
     try{
         const auto args=app.arguments();
-        require(args.size()>=4,"Usage: --prepare|--exercise|--resume|--ack LOCAL_AGENT PROJECT [RECEIPT] [EVIDENCE]");
+        require(args.size()>=4,"Usage: --prepare|--seed-main|--exercise|--resume|--ack LOCAL_AGENT PROJECT [RECEIPT] [EVIDENCE]");
         const auto mode=args[1];Agent agent(args[2]);const auto c=connection();
+        if(mode=="--seed-main"){
+            require(args.size()==5 && !QFileInfo::exists(args[3]),"Main-bore control requires a new project");
+            seedMain(prepare(agent.client,c,args[3]),args[4]);return 0;
+        }
         if(mode=="--prepare"||mode=="--exercise"){
             require(args.size()==(mode=="--prepare"?4:5),"Invalid prepare/exercise arguments");
             const auto p=prepare(agent.client,c,args[3]);
@@ -182,7 +234,9 @@ int main(int argc,char** argv){
             const auto acknowledged=job(agent.client,p,r.job);
             require(acknowledged.stage==VdbJobStage::ReadBack&&acknowledged.revision==r.a&&acknowledged.evidence==evidence,"Readback evidence not persisted for A");
         }
-        nativeValues(p,142.75);revisionValue(agent.client,p,r.a,141.25);revisionValue(agent.client,p,r.b,142.75);
+        nativeValues(p,142.75,r.mainBefore);revisionValue(agent.client,p,r.a,141.25);revisionValue(agent.client,p,r.b,142.75);
+        if(mode=="--ack"&&!r.mainBefore.isEmpty())
+            writeObject(QFileInfo(args[4]).dir().filePath("main-after.json"),mainSnapshot(p));
         return 0;
     }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

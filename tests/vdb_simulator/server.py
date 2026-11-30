@@ -21,6 +21,7 @@ PREFIX="/vdb/sim"
 # Simulated collaborative-platform sign-in, with no relation to real credentials.
 LOCAL_PLATFORM_SESSION="synthetic-collaboration-session-v1"
 PLATFORM_SOFTWARE="paleo-vdb-receiver"
+FIXTURE_LOGIN="sim-workstation-operator"
 
 
 class LocalServer(ThreadingHTTPServer):
@@ -30,11 +31,17 @@ class LocalServer(ThreadingHTTPServer):
 
 
 class Simulator:
-    def __init__(self,directory,prepublish,lose_first):
+    def __init__(self,directory,prepublish,lose_first,delegated_ticket=None):
         self.store=Platform(directory,prepublish)
         self.lose_first=lose_first
         self.lock=threading.Lock()
         self.tickets={role:secrets.token_urlsafe(32) for role in ("workstation","platform")}
+        self.granted=threading.Event()
+        self.provisioning=delegated_ticket is not None
+        if self.provisioning:
+            self.tickets["workstation"]=delegated_ticket
+        else:
+            self.granted.set()
         with self.store.session() as db:
             db.execute("""CREATE TABLE IF NOT EXISTS wire_audit(
                 id INTEGER PRIMARY KEY,listener TEXT,role TEXT,method TEXT,route TEXT,outcome TEXT,
@@ -90,12 +97,23 @@ class Handler(BaseHTTPRequestHandler):
             require(all(len(v)==1 for v in params.values()),"duplicate query parameter")
             query={k:v[0] for k,v in params.items()}
             if self.server.helper:
-                route="/getTicket"
-                require((method,addr.path)==("POST","/getTicket") and not query, "unknown helper request")
+                require(method=="POST" and not query and addr.path in ("/getTicket","/save"),"unknown helper request")
+                route=addr.path
                 require(not self.headers.get("Ticket"),"Ticket header sent to helper")
                 data=read_json(self)
+                if route=="/save":
+                    require(state.provisioning,"no delegated test grant is pending")
+                    shape(data,("domain","ticket","loginName"))
+                    require(data["domain"]==state.base and data["loginName"]==FIXTURE_LOGIN
+                            and isinstance(data["ticket"],str)
+                            and hmac.compare_digest(data["ticket"].encode(),state.tickets["workstation"].encode()),
+                            "grant does not match local simulation")
+                    state.granted.set()
+                    self.reply(None,msg="保存成功（Save success）")
+                    return
                 shape(data,("software","softwareVersion"))
                 require((data["software"],data["softwareVersion"])==(SOFTWARE,VERSION),"unregistered software")
+                require(state.granted.is_set(),"Credential not found")
                 self.reply({**data,"domain":state.base,"ticket":state.tickets["workstation"]})
                 return
             require(addr.path.startswith(PREFIX+"/"),"unknown request prefix")
@@ -268,10 +286,14 @@ def main():
     parser.add_argument("--ready-file",type=Path)
     parser.add_argument("--wait-for-scene",action="store_true",help="Start new fixtures unpublished until a simulated scene push")
     parser.add_argument("--lose-first-submit-reply",action="store_true")
+    parser.add_argument("--wait-for-grant",action="store_true",help="Require a matching synthetic /save before the first helper session")
     args=parser.parse_args()
+    grant=os.environ.pop("PALEO_VDB_TEST_DELEGATED_TICKET",None) if args.wait_for_grant else None
+    if args.wait_for_grant and not grant:
+        parser.error("--wait-for-grant needs a synthetic ticket from the local test launcher")
     # Reserve both loopback listeners before changing any persistent simulator state.
     with LocalServer(args.helper_port) as helper, LocalServer(args.port) as api:
-        state=Simulator(args.state,not args.wait_for_scene,args.lose_first_submit_reply)
+        state=Simulator(args.state,not args.wait_for_scene,args.lose_first_submit_reply,grant)
         state.base=f"http://127.0.0.1:{api.server_port}{PREFIX}"
         for server,is_helper in ((helper,True),(api,False)):
             server.simulator=state

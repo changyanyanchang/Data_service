@@ -31,8 +31,13 @@ def match_existing(ready):
         with closing(http.client.HTTPConnection("127.0.0.1",19876,timeout=1)) as client:
             client.request("POST","/getTicket",json.dumps({"software":SOFTWARE,"softwareVersion":VERSION}),
                            {"Content-Type":"application/json"})
-            body=json.loads(client.getresponse().read(16384))
-            return body.get("code")==0 and body.get("data",{}).get("domain")==info["base"]
+            response=client.getresponse()
+            body=json.loads(response.read(16384))
+            session=body.get("data") if isinstance(body,dict) else None
+            return (response.status==200 and isinstance(body,dict) and type(body.get("code")) is int and body["code"]==0
+                    and isinstance(session,dict) and session.get("domain")==info["base"]
+                    and session.get("software")==SOFTWARE and session.get("softwareVersion")==VERSION
+                    and isinstance(session.get("ticket"),str) and bool(session["ticket"].strip()))
     except (OSError,ValueError,http.client.HTTPException):
         return False
 
@@ -41,12 +46,13 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--build",required=True,type=Path)
     p.add_argument("--directory",required=True,type=Path,help="dedicated local demonstration directory")
-    p.add_argument("--project",type=Path,help="open a previously prepared acceptance project")
+    p.add_argument("--project",type=Path,help="open an existing data-service project without adding sample data")
     args=p.parse_args()
     root=args.directory.resolve()
+    project=(args.project or root/"project").resolve()
+    if args.project and not (project/"data.sqlite").is_file():
+        p.error("--project must point to an existing data-service workspace")
     root.mkdir(parents=True,exist_ok=True)
-    agent=executable(args.build,"paleo_vdb_local_agent")
-    driver=executable(args.build,"vdb_simulator_e2e")
     ui=executable(args.build,"paleo_vdb_local_window")
     ready=root/"server.json"
     background={"creationflags":subprocess.CREATE_NO_WINDOW} if os.name=="nt" else {"start_new_session":True}
@@ -69,8 +75,10 @@ def main():
         if not match_existing(ready):
             proc.terminate();proc.wait()
             raise RuntimeError("The synthetic helper did not confirm this simulator")
-    project=(args.project or root/"project").resolve()
-    subprocess.run([str(driver),"--prepare",str(agent),str(project)],check=True,env=env,timeout=60)
+    if not args.project:
+        agent=executable(args.build,"paleo_vdb_local_agent")
+        driver=executable(args.build,"vdb_simulator_e2e")
+        subprocess.run([str(driver),"--prepare",str(agent),str(project)],check=True,env=env,timeout=60)
     with (root/"window.log").open("ab") as log:
         window=subprocess.Popen([str(ui),str(project)],env=env,stdout=log,stderr=log)
     time.sleep(1)
