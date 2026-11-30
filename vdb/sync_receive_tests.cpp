@@ -118,11 +118,12 @@ void binaryRoundtrip(bool las){
     demand(file.open(QIODevice::ReadOnly) && file.readAll()==payload,"Frozen bytes differ from full incoming file");
     wire.verify();
 }
-void list(Fixture& fixture,int page,QString id,QString bo="W"){
+void list(Fixture& fixture,int page,QString id,QString bo="W",int total=2,
+          QString type="type",QString name="layer"){
     permissions(fixture);
-    QJsonObject item{{"resourceId",id},{"typeId","type"},{"typeCode","VDB_3"},{"dataType","json"},
-                     {"resourceName","layer"},{"bo",bo},{"bot","well"}};
-    fixture.expect("POST","/exchange/getResourceList",success(QJsonObject{{"total",2},{"current",page},
+    QJsonObject item{{"resourceId",id},{"typeId",type},{"typeCode","VDB_3"},{"dataType","json"},
+                     {"resourceName",name},{"bo",bo},{"bot","well"}};
+    fixture.expect("POST","/exchange/getResourceList",success(QJsonObject{{"total",total},{"current",page},
         {"records",QJsonArray{item}}}),[page](const Request& r){
         demand(r.object()==QJsonObject{{"current",page},{"size",1},{"bot","well"},{"types",QJsonArray{"type"}},
             {"bos",QJsonArray{"W"}},{"projectId","project"},{"packageId","pack"}},"Discovery escaped selected scope");
@@ -169,6 +170,10 @@ void run(){
     permissions(wire,"unrelated");
     demand(!sync.discover("scan",scope,done,error) && error=="VdbDownloadObjectTypeNotAuthorized","Unapproved type admitted");
     list(wire,1,"R1");checked(sync.discover("scan",scope,done,error),error);demand(!done,"Page 1 closed scan");
+    std::vector<ReceiveTask> pending;
+    checked(sync.inbox(0,2,pending,error),error);
+    demand(pending.size()==1 && !sync.receiveStep(pending[0].id,{},error) && error=="VdbScanNotComplete",
+           "Conversion started before remaining pages could identify contradictory duplicates");
     auto wrong=scope;wrong.packageId="other";
     demand(!sync.discover("scan",wrong,done,error) && error=="VdbScanScopeChanged","Scan scope rebound");
     list(wire,2,"R2","different");
@@ -246,6 +251,18 @@ void run(){
     demand(!sync.receiveStep(last,{},error) && error=="VdbReceiveLeaseExpired","Stale worker committed after takeover");
     checked(sync.inbox(second,8,tasks,error),error);
     demand(tasks.at(0).logId=="winning-log" && tasks.at(0).stage=="converting","Lost winning worker's log");
+    list(wire,1,"foreign","W",3,"another-software-model");
+    checked(sync.discover("overlap",scope,done,error),error);demand(!done,"Foreign row closed the scan");
+    list(wire,2,"allowed","W",2);
+    demand(!sync.discover("overlap",scope,done,error) && error=="VdbScanPageCoverageChanged","Changed total accepted");
+    list(wire,2,"allowed","W",3);checked(sync.discover("overlap",scope,done,error),error);
+    db.closeProject();checked(db.openProject(path,error),error);
+    list(wire,3,"allowed","W",3,"type","different layer");
+    demand(!sync.discover("overlap",scope,done,error) && error=="VdbDuplicateResourceMetadataChanged","Divergent duplicates accepted");
+    list(wire,3,"allowed","W",3);checked(sync.discover("overlap",scope,done,error),error);
+    demand(done,"A repeated wire row must still advance the page checkpoint");
+    checked(sync.inbox(last,8,tasks,error),error);
+    demand(tasks.size()==1 && tasks[0].resourceId=="allowed","Duplicate task or wrong scope in shared result");
     wire.verify();
 }
 }

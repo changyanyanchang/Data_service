@@ -62,7 +62,7 @@ class Fixture {
                 demand(!expected_.empty(),"Unexpected HTTP request");
                 auto e=std::move(expected_.front());expected_.pop_front();
                 if(e.verb!=r.verb || e.target!=r.target) throw std::runtime_error("Unexpected endpoint "+r.target.toStdString());
-                if (r.target=="/getTicket") demand(!r.headers.contains("ticket"),"Ticket sent to helper");
+                if (r.target=="/getTicket" || r.target=="/decryptTicket") demand(!r.headers.contains("ticket"),"Ticket header sent to helper");
                 else demand(r.headers.value("ticket")=="fixture-ticket","Missing Ticket header");
                 if(e.check)e.check(r);
                 socket->write(e.response);
@@ -89,7 +89,7 @@ public:
         return s;
     }
     void expect(QByteArray verb,QByteArray path,QByteArray response,Check check={}) {
-        expected_.push_back({verb,path=="/getTicket"?path:"/vdb/prefix"+path,response,std::move(check)});
+        expected_.push_back({verb,(path=="/getTicket" || path=="/decryptTicket")?path:"/vdb/prefix"+path,response,std::move(check)});
     }
     void login(QString domain={}) {
         if(domain.isEmpty())domain=QString::fromStdString(base());

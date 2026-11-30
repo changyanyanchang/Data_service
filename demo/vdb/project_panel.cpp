@@ -81,7 +81,7 @@ class ProjectPanel final:public QWidget{
     QPlainTextEdit* catalogDetails_;
     QStringList catalogConnection_;
     QSpinBox *packagePage_,*member_,*offset_;
-    QLineEdit *bot_,*bo_,*start_,*end_,*zone_,*owners_,*scan_,*rev_,*head_,*record_,*wire_,*editValue_;
+    QLineEdit *bot_,*bo_,*targetCrs_,*start_,*end_,*zone_,*owners_,*scan_,*rev_,*head_,*record_,*wire_,*editValue_;
     QLineEdit *resource_,*name_,*outBo_,*outBot_,*crs_,*receivers_,*logId_,*evidence_,*command_;
     QPlainTextEdit* metadata_;
     QCheckBox *autoSend_,*autoReceive_;
@@ -178,7 +178,8 @@ class ProjectPanel final:public QWidget{
     }
     ReceiveScope scope()const{
         ReceiveScope s;s.bindingId=value(binding_);s.packageId=package_->currentData().toString().toStdString();
-        s.bot=value(bot_);s.bos=items(bo_->text());s.startTime=value(start_);s.endTime=value(end_);return s;
+        s.bot=value(bot_);s.bos=items(bo_->text());s.startTime=value(start_);s.endTime=value(end_);
+        s.targetCrs=value(targetCrs_);return s;
     }
     std::vector<WellboreRef> ownerRefs()const{
         std::vector<WellboreRef> result;
@@ -201,7 +202,8 @@ class ProjectPanel final:public QWidget{
     }
     void showInbox(const std::vector<ReceiveTask>& rows,long long after){
         inRows_=rows;inAfter_=after;inbox_->setRowCount(0);
-        for(const auto& t:rows)addRow(inbox_,{QString::number(t.id),q(t.resourceName),q(t.bo),q(t.stage),QString::number(t.revision),q(t.diagnostic)});
+        for(const auto& t:rows)addRow(inbox_,{QString::number(t.id),q(t.resourceName),q(t.bo),q(t.stage),
+            QString::number(t.revision),q(t.diagnostic),q(t.storedPath),q(t.sha256)});
     }
     void showJobs(const std::vector<VdbJob>& rows,long long after){
         outRows_=rows;outAfter_=after;jobs_->setRowCount(0);
@@ -232,6 +234,7 @@ class ProjectPanel final:public QWidget{
     void buildReceive();
     void buildResults();
     void buildSend();
+    void buildReferences();
 public:
     ProjectPanel(QString directory,Connection connection,const VdbWindowOptions& options,QWidget* parent):
         QWidget(parent),directory_(std::move(directory)),connection_(std::move(connection)),
@@ -241,7 +244,7 @@ public:
         auto* verify=new QPushButton("核验当前工区");bar->addWidget(identity_,1);bar->addWidget(verify);layout->addLayout(bar);
         tabs_=new QTabWidget;layout->addWidget(tabs_,1);
         log_=new QPlainTextEdit;log_->setObjectName("vdbExchangeLog");log_->setReadOnly(true);log_->setMaximumHeight(105);layout->addWidget(log_);
-        buildBinding();buildReceive();buildResults();buildSend();
+        buildBinding();buildReceive();buildResults();buildSend();buildReferences();
         if(preset_){
             const auto& s=preset_->scope;
             QStringList bos;for(const auto& bo:s.bos)bos<<q(bo);
@@ -277,6 +280,7 @@ public:
 void ProjectPanel::buildBinding(){
     auto* f=tab("登记与数据集");
     binding_=field(f,"本地绑定编号");projectId_=field(f,"VDB 项目编号");workArea_=field(f,"工区");
+    projectId_->setObjectName("vdbReferenceProject");
     source_=combo(f,"来源软件");
     button(f,"读取来源软件",[this]{auto s=connection_().settings;run([=,this](const auto& c){
         auto list=c.availableSoftware(s);return [=,this]{
@@ -326,15 +330,111 @@ void ProjectPanel::buildBinding(){
         run([=,this](const auto& c){c.bindProject(p,b);return message(this,"已保存绑定。");});
     });
 }
+void ProjectPanel::buildReferences(){
+    enum Lookup { Project, Area, ReceiveObject, ReturnObject, DownloadCrs, UploadCrs };
+    auto* form=tab("平台查询");
+    auto* kind=combo(form,"查询内容");
+    kind->setObjectName("vdbReferenceKind");
+    kind->addItems({"项目","工区","接收对象","回传对象","下载目标坐标系","成果文件坐标系"});
+    auto* keyword=field(form,"关键词","输入名称或 EPSG 编码");
+    auto* codeSearch=new QCheckBox("按 EPSG 编码查找");
+    auto* jsonBody=new QCheckBox("按部署约定在 JSON 正文传坐标查询条件");
+    form->addRow(codeSearch);form->addRow(jsonBody);
+    auto* page=new QSpinBox;
+    page->setRange(1,1000000);
+    form->addRow("页码",page);
+    auto* choices=table(form,{"名称","编码","标识或坐标描述"});
+    choices->setObjectName("vdbReferenceResults");
+    choices->setSelectionMode(QAbstractItemView::SingleSelection);
+    auto context=[=,this]{
+        return catalogConnection()+QStringList{QString::number(kind->currentIndex()),keyword->text(),
+            QString::number(page->value()),projectId_->text(),bot_->text(),outBot_->text(),
+            QString::number(codeSearch->isChecked()),QString::number(jsonBody->isChecked())};
+    };
+    auto refreshMode=[=]{
+        bool crs=kind->currentIndex()==DownloadCrs || kind->currentIndex()==UploadCrs;
+        codeSearch->setVisible(crs);jsonBody->setVisible(crs);choices->setRowCount(0);
+    };
+    refreshMode();
+    connect(kind,&QComboBox::currentIndexChanged,this,[=]{page->setValue(1);refreshMode();});
+    connect(keyword,&QLineEdit::textChanged,this,[=]{page->setValue(1);choices->setRowCount(0);});
+    connect(page,&QSpinBox::valueChanged,this,[=]{choices->setRowCount(0);});
+    connect(codeSearch,&QCheckBox::toggled,this,[=]{choices->setRowCount(0);});
+    connect(jsonBody,&QCheckBox::toggled,this,[=]{choices->setRowCount(0);});
+
+    button(form,"查询平台",[=,this]{
+        const auto query=static_cast<Lookup>(kind->currentIndex());
+        const auto settings=connection_().settings;
+        const auto objectType=value(query==ReturnObject?outBot_:bot_);
+        if((query==ReceiveObject || query==ReturnObject) && objectType.empty()){
+            note("请先在接收或回传页填写 VDB 对象类型。");return;
+        }
+        const auto project=value(projectId_),search=value(keyword);
+        const int current=page->value();
+        const bool byCode=codeSearch->isChecked();
+        const auto location=jsonBody->isChecked()?CrsParameterLocation::JsonBody:CrsParameterLocation::Query;
+        const auto requested=context();
+        choices->setRowCount(0);
+        run([=,this](const WorkstationClient& client){
+            QList<QStringList> rows;
+            if(query==Project){
+                for(const auto& p:client.availableProjects(settings,current,50,search).records)
+                    rows.append(QStringList{q(p.name),QString(),q(p.id)});
+            }else if(query==DownloadCrs || query==UploadCrs){
+                for(const auto& crs:client.availableCrs(settings,byCode,current,50,search,location))
+                    rows.append(QStringList{q(crs.description),q(crs.code),q(crs.wkt)});
+            }else{
+                auto objects=query==Area?client.availableWorkAreas(settings,current,50,search):
+                    client.availableObjects(settings,objectType,current,50,project,search);
+                for(const auto& obj:objects.records)rows.append(QStringList{q(obj.name),q(obj.code),q(obj.id)});
+            }
+            return [=,this]{
+                if(requested!=context()){note("查询条件已更改，请重新查询。");return;}
+                choices->setProperty("queryContext",requested);
+                for(const auto& row:rows)addRow(choices,row);
+                note(QString("第 %1 页返回 %2 项。").arg(current).arg(rows.size()));
+            };
+        },false);
+    });
+    button(form,"使用选中项",[=,this]{
+        const int row=choices->currentRow();
+        if(row<0 || choices->property("queryContext").toStringList()!=context()){
+            note("请在当前查询结果中选择一项。");return;
+        }
+        const QString name=choices->item(row,0)->text(),identifier=choices->item(row,2)->text();
+        switch(static_cast<Lookup>(kind->currentIndex())){
+        case Project: projectId_->setText(identifier);break;
+        case Area: workArea_->setText(name);break;
+        case ReceiveObject: bo_->setText(name);break;
+        case ReturnObject: outBo_->setText(name);break;
+        case DownloadCrs: targetCrs_->setText(identifier);break;
+        case UploadCrs: crs_->setText(identifier);break;
+        }
+        note("已填入对应表单。");
+    });
+    button(form,"核对当前工作站用户",[this]{
+        auto settings=connection_().settings;
+        auto expected=catalogConnection();
+        run([=,this](const WorkstationClient& client){
+            auto user=client.localUser(settings);
+            return [=,this]{
+                if(expected!=catalogConnection()){note("连接身份已更改，请重新核对。");return;}
+                note(QString("当前用户 %1，软件 %2，版本 %3。").arg(q(user.loginName),q(user.software),q(user.softwareVersion)));
+            };
+        },false);
+    });
+}
 void ProjectPanel::buildReceive(){
     auto* f=tab("发现与接收");
     bot_=field(f,"VDB 对象类型");bo_=field(f,"VDB 对象","多个对象用半角逗号分隔");
+    targetCrs_=field(f,"下载目标坐标系","可在“平台查询”选择 WKT；留空沿用来源坐标系");
+    targetCrs_->setObjectName("vdbReferenceDownloadCrs");
     start_=field(f,"起始时间","yyyy-MM-dd HH:mm:ss");end_=field(f,"截止时间","yyyy-MM-dd HH:mm:ss");
     scan_=field(f,"本次扫描编号");scan_->setText(q(uuid()));
     button(f,"开始新的扫描编号",[this]{scan_->setText(q(uuid()));});
     button(f,"发现下一页",[this]{auto p=project_;auto s=connection_();auto filter=scope();auto scan=value(scan_);
         run([=,this](const auto& c){const auto done=c.discover(p,s,scan,filter);return message(this,done?"本次范围已扫描完毕。":"本页已保存，可继续下一页。");});});
-    inbox_=table(f,{"任务","资源","对象","状态","修订","诊断"});
+    inbox_=table(f,{"任务","资源","对象","状态","修订","诊断","工区内原件","SHA-256"});
     inbox_->setObjectName("vdbInbox");
     button(f,"刷新接收任务",[this]{loadInbox(0);});button(f,"下一页接收任务",[this]{if(!inRows_.empty())loadInbox(inRows_.back().id);});
     owners_=field(f,"已核验的井筒归属","按文件内井顺序填 井ID/井筒键，半角逗号分隔");

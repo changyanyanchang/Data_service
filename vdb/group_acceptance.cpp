@@ -228,12 +228,70 @@ void checkLocalOnly(const WorkspaceRef& p,long long well,const std::vector<Case>
         check(!proof.isEmpty(),"Unknown local-only group");row["localProof"]=proof;blocked[i]=row;
     }
 }
+QJsonObject reopenLocalFieldSamples(const WorkspaceRef& project,const QString& manifestPath,const QJsonObject& expected){
+    // Older bundled simulators have no workstation-only field specimen.
+    if(expected.isEmpty())return {};
+    const auto root=QDir(QString::fromStdString(project.directory));
+    const auto fixtureDir=QDir(QFileInfo(manifestPath).dir().filePath("local-inputs"));
+    const QString relative="sources/local-attachment-fields";
+    check(root.mkpath(relative),"Cannot create local source directory");
+    const auto files=expected["166"].toObject();check(files.size()==2,"Map input must include image and registration");
+    for(auto it=files.begin();it!=files.end();++it){
+        check(QFileInfo(it.key()).fileName()==it.key() && !it.key().contains(':'),"Invalid local input filename");
+        check(QFile::copy(fixtureDir.filePath(it.key()),root.filePath(relative+"/"+it.key())),"Cannot retain map member");
+    }
+    const auto name=relative+"/local-field-samples.json";
+    const auto supplied=fixtureDir.filePath("local-field-samples.json");
+    check(QFile::copy(supplied,root.filePath(name)),"Cannot retain local field specimen");
+    QFile file(root.filePath(name));check(file.open(QIODevice::ReadOnly),"Cannot read local specimen");
+    const auto bytes=file.readAll();file.close();
+    check(QJsonDocument::fromJson(bytes).object()==expected,"Input fields differ from their manifest");
+    const auto hash=QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex().toStdString();
+    DataService db;std::string error;check(db.openProject(project.directory,error),error);
+    ParsedFile input;input.kind="local-vdb-project-fields";input.status="registered";input.documentText=bytes.toStdString();
+    long long id=0;
+    check(db.importPreparedFile(root.filePath(name).toStdString(),supplied.toStdString(),name.toStdString(),
+                                hash,input,id,error),error);
+    db.closeProject();check(db.openProjectReadOnly(project.directory,error),error);
+    std::string document;check(db.verifySource(id,error) && db.readDocument(id,document,error),error);
+    const auto reopened=QJsonDocument::fromJson(QByteArray::fromStdString(document)).object();
+    check(reopened==expected,"A local value or its data type changed on reopening");
+    const auto attachments=reopened["166"].toObject();
+    for(auto it=attachments.begin();it!=attachments.end();++it){
+        QFile member(root.filePath(relative+"/"+it.key()));check(member.open(QIODevice::ReadOnly),"Reopened map member missing");
+        check(QCryptographicHash::hash(member.readAll(),QCryptographicHash::Sha256).toHex()==it.value().toString().toLatin1(),
+              "Reopened map or registration bytes differ");
+    }
+    return {{"sourceId",QString::number(id)},{"sha256",QString::fromStdString(hash)},{"values",reopened}};
+}
+QJsonObject checkReferenceQueries(WorkstationClient& client,const TransportSettings& settings,const std::string& projectId){
+    const auto user=client.localUser(settings);
+    check(!user.loginName.empty() && user.software==settings.software && user.softwareVersion==settings.softwareVersion,
+          "Local user is outside the registered software session");
+    const auto projects=client.availableProjects(settings,1,10,"",user.loginName);
+    check(projects.total==1 && projects.records.at(0).id==projectId,"Signed-in workstation user cannot see its project");
+    const auto areas=client.availableWorkAreas(settings,1,10,"work");
+    check(areas.total==1 && areas.records.at(0).code=="SYN-AREA","Missing registered work area");
+    const auto objects=client.availableObjects(settings,"wellbore",1,5,projectId,"SIDE");
+    check(objects.total==2 && objects.records.size()==2,"Missing project-specific bore candidates");
+    const auto unassigned=client.availableObjects(settings,"wellbore",1,5,"unassigned-fixture-project","SIDE");
+    check(unassigned.total==0 && unassigned.records.empty(),"Object lookup ignored project scope");
+    const auto crs=client.availableCrs(settings,true,1,10,"4326");
+    check(crs.size()==1 && crs.front().code=="4326" && crs.front().wkt.starts_with("GEOGCS["),
+          "CRS search did not return its WKT");
+    return {{"software",QString::fromStdString(user.software)},{"loginName",QString::fromStdString(user.loginName)},
+            {"projectId",QString::fromStdString(projects.records.front().id)},{"areaCode",QString::fromStdString(areas.records.front().code)},
+            {"filteredObjectCount",objects.total},{"outsideProjectCount",unassigned.total},{"crsCode",QString::fromStdString(crs.front().code)}};
+}
 void exercise(const QStringList& args){
     const auto manifest=read(args[4]);const auto package=str(manifest,"packageId");
     const auto all=manifest["groups"].toArray();check(all.size()==21&&!package.empty(),"Invalid local registration manifest");
     AgentConnection c{simulator::settings(),{}};long long well=0;WorkspaceRef p;std::vector<Case> cases;QJsonArray unregistered;
+    QJsonObject reference;
     {
         Session s(args[2]);p=init(s.client,args[3],manifest,well);
+        if(manifest["workstationReferenceQueries"].toBool())
+            reference=checkReferenceQueries(s.client,c.settings,str(manifest,"projectId"));
         const auto related=s.client.availableSoftware(c.settings,true);const auto recipients=s.client.availableReceivers(c.settings);
         check(std::any_of(related.begin(),related.end(),[](const auto& software){return software.id=="sim-receiver";})
               &&std::find(recipients.begin(),recipients.end(),"sim-reader")!=recipients.end(),"Expected receiver authorization missing");
@@ -263,8 +321,10 @@ void exercise(const QStringList& args){
     for(auto& item:cases)try{freeze(s.client,p,item);}
         catch(const std::exception& ex){throw std::runtime_error(item.binding.id+": "+ex.what());}
     sendAll(s.client,p,c,cases);checkLocalOnly(p,well,cases,unregistered);
+    const auto localFields=reopenLocalFieldSamples(p,args[4],manifest["localFieldSamples"].toObject());
     QJsonArray results;for(auto& item:cases)results.append(item.report);
-    write(args[5],{{"storeId",QString::fromStdString(p.storeId)},{"generation",QString::fromStdString(p.generation)},{"groups",results},{"blockedGroups",unregistered}});
+    write(args[5],{{"storeId",QString::fromStdString(p.storeId)},{"generation",QString::fromStdString(p.generation)},
+                   {"groups",results},{"blockedGroups",unregistered},{"localFieldReadback",localFields},{"referenceQueries",reference}});
 }
 void acknowledge(const QStringList& args){
     const auto receipt=read(args[4]),evidence=read(args[5]);

@@ -23,7 +23,11 @@ Page<T> readPage(const QJsonValue& data,int page,int size,Decode decode) {
     check(result.current==page,"Server returned another page");
     const auto rows=array(o.value("records"),"Invalid page records");
     check(rows.size()<=size,"Server exceeded requested page size");
-    for (const auto& row:rows) result.records.push_back(decode(object(row,"Invalid page row")));
+    for (const auto& row:rows) {
+        std::optional<T> item=decode(object(row,"Invalid page row"));
+        if(item)result.records.push_back(std::move(*item));
+        else ++result.excludedRecords;
+    }
     return result;
 }
 void uniqueStrings(const std::vector<std::string>& ids) {
@@ -88,6 +92,62 @@ void users(const QJsonValue& item,std::set<std::string>& names,int depth) {
 }
 }
 std::vector<SoftwareInfo> Transport::sources() { return softwareList(impl_->get("/basic/sourceList")); }
+namespace {
+QUrlQuery lookupPage(int current,int size) {
+    paging(current,size);
+    QUrlQuery query;
+    add(query,"current",std::to_string(current));
+    add(query,"size",std::to_string(size));
+    return query;
+}
+ObjectChoice objectChoice(const QJsonObject& row) {
+    return {field(row,"id"),field(row,"code"),field(row,"name")};
+}
+}
+Page<ObjectChoice> Transport::workAreas(int current,int size,const std::string& name) {
+    auto query=lookupPage(current,size);
+    add(query,"bo",name);
+    return readPage<ObjectChoice>(impl_->get("/resource/pageBosByArea",query),current,size,objectChoice);
+}
+Page<ObjectChoice> Transport::objects(const std::string& bot,int current,int size,const std::string& projectId,
+                                     const std::string& name) {
+    require(!bot.empty(),"Object type is required");
+    auto query=lookupPage(current,size);
+    add(query,"bot",bot);
+    add(query,"projectId",projectId);
+    add(query,"bo",name);
+    return readPage<ObjectChoice>(impl_->get("/resource/pageBosByBot",query),current,size,objectChoice);
+}
+Page<ProjectChoice> Transport::projects(int current,int size,const std::string& name,const std::string& userName) {
+    auto query=lookupPage(current,size);
+    add(query,"projectName",name);
+    add(query,"userName",userName);
+    return readPage<ProjectChoice>(impl_->get("/projectBoRelInfo/getProjectList",query),current,size,
+        [](const QJsonObject& o){return ProjectChoice{field(o,"projectId"),field(o,"projectName"),field(o,"createBy",false)};});
+}
+std::vector<CrsChoice> Transport::crs(bool codeSearch,int current,int size,const std::string& keyword,
+                                     CrsParameterLocation location) {
+    auto query=lookupPage(current,size);
+    QJsonValue data;
+    if(location==CrsParameterLocation::Query) {
+        add(query,"isCodeSearch",codeSearch?"true":"false");
+        add(query,"keyword",keyword);
+        data=impl_->post("/crs/getCrsListByPage",QJsonValue::Undefined,query);
+    } else {
+        require(location==CrsParameterLocation::JsonBody,"Invalid CRS parameter location");
+        QJsonObject body{{"current",current},{"size",size},{"isCodeSearch",codeSearch}};
+        put(body,"keyword",keyword);
+        data=impl_->post("/crs/getCrsListByPage",body);
+    }
+    const auto list=array(data,"Expected CRS array");
+    check(list.size()<=size,"Server exceeded requested CRS page size");
+    std::vector<CrsChoice> results;
+    for(const auto& item:list) {
+        const auto row=object(item,"Invalid CRS item");
+        results.push_back({field(row,"code"),field(row,"description"),field(row,"wkt")});
+    }
+    return results;
+}
 std::vector<SoftwareInfo> Transport::relatedSoftware() { return softwareList(impl_->post("/basic/relatedSoftwareList")); }
 std::vector<std::string> Transport::receiverUsernames() {
     std::set<std::string> names;
@@ -138,11 +198,14 @@ Page<Resource> Transport::resources(const ResourceQuery& f) {
     if (!f.bos.empty()) o.insert("bos",strings(f.bos));
     put(o,"projectId",f.projectId);put(o,"packageId",f.packageId);put(o,"startTime",f.startTime);
     put(o,"endTime",f.endTime);put(o,"source",f.source);put(o,"creator",f.creator);put(o,"resourceName",f.resourceName);
-    return readPage<Resource>(impl_->post("/exchange/getResourceList",o),f.current,f.size,[&](const QJsonObject& row){
-        Resource resource{field(row,"resourceId"),field(row,"typeId"),field(row,"typeCode"),field(row,"dataType"),
+    return readPage<Resource>(impl_->post("/exchange/getResourceList",o),f.current,f.size,[&](const QJsonObject& row)->std::optional<Resource>{
+        const auto typeId=field(row,"typeId");
+        if(std::find(f.typeIds.begin(),f.typeIds.end(),typeId)==f.typeIds.end()){
+            check(f.omitOtherDatasets,"Resource outside selected dataset");
+            return std::nullopt;
+        }
+        return Resource{field(row,"resourceId"),typeId,field(row,"typeCode"),field(row,"dataType"),
             field(row,"resourceName",false),field(row,"bo",false),field(row,"bot",false),field(row,"crs",false)};
-        check(std::find(f.typeIds.begin(),f.typeIds.end(),resource.typeId)!=f.typeIds.end(),"Resource outside selected dataset");
-        return resource;
     });
 }
 std::vector<DownloadLog> Transport::requestDownload(const std::string& bot,const std::string& typeId,

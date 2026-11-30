@@ -73,24 +73,25 @@ std::vector<WellboreRef> decodeOwners(const QJsonArray& array){
 }
 QJsonObject encode(const ReceiveScope& s){
     return {{"bindingId",q(s.bindingId)},{"packageId",q(s.packageId)},{"bot",q(s.bot)},{"start",q(s.startTime)},
-        {"end",q(s.endTime)},{"bos",strings(s.bos)},{"size",s.pageSize}};
+        {"end",q(s.endTime)},{"bos",strings(s.bos)},{"size",s.pageSize},{"targetCrs",q(s.targetCrs)}};
 }
 ReceiveScope decodeScope(const QJsonObject& o){
     ReceiveScope s;s.bindingId=field(o,"bindingId");s.bot=field(o,"bot");s.packageId=str(o,"packageId");
     s.startTime=str(o,"start");s.endTime=str(o,"end");s.bos=textArray(o.value("bos"));s.pageSize=o.value("size").toInt(0);
-    return s;
+    s.targetCrs=str(o,"targetCrs");return s;
 }
 QJsonObject encode(const ReceiveTask& t){
     return {{"id",t.id},{"revision",t.revision},{"bindingId",q(t.bindingId)},{"resourceId",q(t.resourceId)},
         {"resourceName",q(t.resourceName)},{"typeId",q(t.typeId)},{"bo",q(t.bo)},{"bot",q(t.bot)},{"crs",q(t.crs)},
         {"format",q(t.format)},{"packageId",q(t.packageId)},{"logId",q(t.logId)},{"fileId",q(t.fileId)},
-        {"stage",q(t.stage)},{"diagnostic",q(t.diagnostic)}};
+        {"stage",q(t.stage)},{"diagnostic",q(t.diagnostic)},{"storedPath",q(t.storedPath)},{"sha256",q(t.sha256)},{"targetCrs",q(t.targetCrs)}};
 }
 ReceiveTask decodeTask(const QJsonObject& o){
     ReceiveTask t;t.id=nonnegative(o,"id");t.revision=nonnegative(o,"revision");t.bindingId=field(o,"bindingId");
     t.resourceId=field(o,"resourceId");t.resourceName=str(o,"resourceName");t.typeId=field(o,"typeId");
     t.bo=str(o,"bo");t.bot=str(o,"bot");t.crs=str(o,"crs");t.format=str(o,"format");t.packageId=str(o,"packageId");
-    t.logId=str(o,"logId");t.fileId=str(o,"fileId");t.stage=field(o,"stage");t.diagnostic=str(o,"diagnostic");return t;
+    t.logId=str(o,"logId");t.fileId=str(o,"fileId");t.stage=field(o,"stage");t.diagnostic=str(o,"diagnostic");
+    t.storedPath=str(o,"storedPath");t.sha256=str(o,"sha256");t.targetCrs=str(o,"targetCrs");return t;
 }
 QJsonObject encode(const VdbSendOptions& t){
     QJsonArray meta;for(const auto& m:t.metadata)

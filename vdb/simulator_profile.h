@@ -1,6 +1,7 @@
 #pragma once
 #include "paleo_data/vdb_transport.h"
 #include <QByteArray>
+#include <QFileInfo>
 #include <QString>
 
 namespace paleo::data::vdb::simulator {
@@ -20,8 +21,15 @@ inline TransportSettings settings(){
     TransportSettings s;
     s.software="paleo-vdb-fixture";
     s.softwareVersion="1.0.0";
-    s.expectedBaseUrl="http://127.0.0.1:"+std::to_string(apiPort())+"/vdb/sim";
-    s.trust=TrustMode::DevelopmentHttp;
+    const auto anchor=qEnvironmentVariable("PALEO_VDB_SIM_CA");
+    const auto issuer=qEnvironmentVariable("PALEO_VDB_SIM_ISSUER");
+    if((!issuer.isEmpty() && anchor.isEmpty()) ||
+       (!anchor.isEmpty() && !QFileInfo(anchor).isAbsolute()) ||
+       (!issuer.isEmpty() && !QFileInfo(issuer).isAbsolute()))
+        throw TransportError(TransportFailure::Configuration,"Expected absolute local simulator certificate paths");
+    s.trustAnchorFile=anchor.toStdString();s.intermediateCaFile=issuer.toStdString();
+    s.trust=anchor.isEmpty()?TrustMode::DevelopmentHttp:(issuer.isEmpty()?TrustMode::DevelopmentHttps:TrustMode::SiteHttps);
+    s.expectedBaseUrl=(anchor.isEmpty()?"http://127.0.0.1:":"https://127.0.0.1:")+std::to_string(apiPort())+"/vdb/sim";
     return s;
 }
 }

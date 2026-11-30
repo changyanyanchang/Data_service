@@ -25,7 +25,7 @@ std::unique_ptr<Transport> connectWorkstation(const AgentConnection& requested) 
     const auto& candidate=requested.settings;
     if(candidate.software!=local.software || candidate.softwareVersion!=local.softwareVersion ||
        candidate.expectedBaseUrl!=local.expectedBaseUrl || candidate.trust!=local.trust ||
-       !candidate.trustAnchorFile.empty() || !candidate.intermediateCaFile.empty())
+       candidate.trustAnchorFile!=local.trustAnchorFile || candidate.intermediateCaFile!=local.intermediateCaFile)
         throw TransportError(TransportFailure::Configuration,"Local fixture software and loopback endpoint required");
     return TransportFixture::create(candidate,simulator::helperPort(),requested.multipart);
 #else
@@ -73,7 +73,8 @@ class Agent {
                     try {
                         QJsonObject result;
                         if(op=="inspectConnection")result=ipc::probe(data,connectWorkstation);
-                        else if(op=="datasets"||op=="sources"||op=="packages"||op=="relatedSoftware"||op=="receivers")
+                        else if(op=="datasets"||op=="sources"||op=="packages"||op=="relatedSoftware"||op=="receivers"
+                             || op=="workAreas"||op=="objects"||op=="projects"||op=="crs"||op=="localUser")
                             result=ipc::browse(op,data,connectWorkstation);
                         else if(op=="startSync"||op=="pauseSync"||op=="syncStatus")
                             result=ipc::subscriptionCommand(stateFile_,op,data);

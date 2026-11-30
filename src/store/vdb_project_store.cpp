@@ -1,5 +1,6 @@
 #include "vdb_project_store.h"
 #include <QJsonDocument>
+#include <QRegularExpression>
 
 namespace paleo::data::detail {
 namespace {
@@ -115,6 +116,41 @@ bool vdbReadOwners(const QString& encoded,std::vector<WellboreRef>& out) {
         out.push_back(std::move(owner));
     }
     return true;
+}
+bool sameVdbDeclaredCrs(const std::string& first,const std::string& second) {
+    if(first==second)return true;
+    // Some producers declare "EPSG:code" in the actual file for the WKT requested
+    // on the wire. Accept only the root's own explicit authority, never an ID
+    // attached to a nested datum, spheroid or base geographic coordinate system.
+    static const QRegularExpression code(R"(^EPSG:([0-9]+)$)", QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression authority(
+        R"rx(^(?:AUTHORITY|ID)\s*(?:\[|\()\s*"EPSG"\s*,\s*(?:"([0-9]+)"|([0-9]+))\s*(?:\]|\))$)rx",
+        QRegularExpression::CaseInsensitiveOption);
+    const auto left=q(first).trimmed(),right=q(second).trimmed();
+    if(left==right)return true;
+    const auto l=code.match(left),r=code.match(right);
+    if(l.hasMatch()==r.hasMatch())return l.hasMatch() && l.captured(1)==r.captured(1);
+    const auto& wkt=l.hasMatch()?right:left;
+    const auto expected=l.hasMatch()?l.captured(1):r.captured(1);
+    int depth=0;bool quoted=false;qsizetype start=0;
+    QString declared;
+    for(qsizetype i=0;i<wkt.size();++i){
+        const auto ch=wkt[i];
+        if(ch=='"'){quoted=!quoted;continue;}
+        if(quoted)continue;
+        const bool close=ch==']'||ch==')';
+        if(depth==1 && (ch==','||close)){
+            const auto id=authority.match(wkt.mid(start,i-start).trimmed());
+            if(id.hasMatch()){
+                if(!declared.isEmpty())return false;
+                declared=id.captured(1).isEmpty()?id.captured(2):id.captured(1);
+            }
+            start=i+1;
+        }
+        if(ch=='['||ch=='('){if(depth++==0)start=i+1;}
+        else if(close && (--depth<0 || (depth==0 && i+1!=wkt.size())))return false;
+    }
+    return !quoted && depth==0 && declared==expected;
 }
 bool checkVdbSchema(const ProjectStore& st,std::string& error) {
     QString version;

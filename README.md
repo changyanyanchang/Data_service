@@ -98,6 +98,15 @@ if (service.readCurveSlice(curveId, paleo::data::Missing,
 ## 阅读顺序
 
 - **VDB 工作站与本地联调。** SDK 0.2 扩展了井、轨迹和地震解释等按值传递的 C++ 对象。升级 0.1 的宿主时，使用配套头文件重新编译并链接。联网收发由可选的 `PDS_BUILD_VDB` 组件提供，工作站协议主版本为 1。字段、格式和验收步骤见[附件交换依据](docs/vdb-exchange-contract.md)和[本地模拟工作站](tests/vdb_simulator/README.md)。
+
+已有独立 VDB 模拟服务检出目录时，在配置本项目的 CMake 命令中加上 `-DPDS_BUILD_VDB=ON -DPDS_BUILD_TESTS=ON -DPDS_VDB_SIMULATOR_ROOT=<模拟器根目录>`。完成构建后，从同一套 Qt 运行环境执行 `ctest --test-dir <构建目录> -R vdb_ --output-on-failure`。不指定模拟器目录时沿用随项目提供的本地测试。使用 `-DPDS_VDB_ENABLE_SCALE_TESTS=ON` 可同时运行超过 4 GiB 的流式传输回归。
+
+本分支配套的独立模拟器版本为 `v1.0.0`。该版本提供全部 25 组的合成样本、178 项字段对照及协议待确认清单。工作站的“平台查询”页可选择项目、工区、对象和坐标系，并读取当前工作站用户。选择下载坐标系会将相应 WKT 发送给平台，来源与交付坐标系分别保存在工区。[模拟器源码](https://github.com/changyanyanchang/VDB-simulator/tree/v1.0.0) · [合成样本下载](https://github.com/changyanyanchang/VDB-simulator/releases/tag/v1.0.0)
+
+外部靶标的全组用例逐组关闭、重开工区并经独立接收进程核对成果。现场样型用例让两页返回同一份井分层原件，文件有八个层顶，但缺少层底和目标井筒。工作站按已授权的 typeId 发现资源，同一身份且元数据一致的重复行只产生一份收件任务。页面总数变化或同一身份的元数据冲突会保留扫描断点。已封存的原件、SHA-256、转换日志和拒收原因保存在工区收件箱，界面中的“工区内原件”可定位文件。停用模拟平台后重新打开工区，仍可核查原始记录。安装 OpenSSL 后可用这份样型分别验证受信自签测试证书和根证书加下级证书的 HTTPS 连接。
+
+工作站可通过 §4.19 查询目标坐标系，将返回的 WKT 随 §4.9 下载转换请求发送。下载范围固定该选择，收件箱保留资源目录中的来源坐标系和所选 WKT。若返回井头文件显式声明了冲突的坐标系，文件会留在待核区。成果冻结时使用对应修订中保存的文件坐标系。独立靶标的 `vdb_target_crs_contract` 从 UTM 井口样例开始，核对重开后的 Web Mercator 米制坐标，并在平台接收端独立读取回传文件、核对 UTM 控制点。
+
 - [宿主嵌入、资产版本目录与只读会话](docs/workstation-embedding.md)
 
 - [接口与界面演示](docs/api-demo.md)

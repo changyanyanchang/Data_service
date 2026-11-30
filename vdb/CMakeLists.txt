@@ -79,7 +79,17 @@ if(PDS_BUILD_TESTS)
   paleo_add_vdb_test_binary(vdb_simulator_e2e simulator_e2e.cpp)
   add_dependencies(vdb_simulator_e2e paleo_vdb_local_agent)
   find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
-  set(_vdb_simulator_tests "${CMAKE_CURRENT_SOURCE_DIR}/../tests/vdb_simulator")
+  set(PDS_VDB_SIMULATOR_ROOT "" CACHE PATH "Optional checkout of the standalone VDB simulator for contract tests")
+  if(PDS_VDB_SIMULATOR_ROOT)
+    get_filename_component(_vdb_simulator_tests "${PDS_VDB_SIMULATOR_ROOT}" ABSOLUTE BASE_DIR "${CMAKE_SOURCE_DIR}")
+    foreach(script IN ITEMS server.py acceptance.py all_groups.py group_expectations.py test_protocol.py check_fixtures.py)
+      if(NOT EXISTS "${_vdb_simulator_tests}/${script}")
+        message(FATAL_ERROR "PDS_VDB_SIMULATOR_ROOT has no ${script}: ${_vdb_simulator_tests}")
+      endif()
+    endforeach()
+  else()
+    set(_vdb_simulator_tests "${CMAKE_CURRENT_SOURCE_DIR}/../tests/vdb_simulator")
+  endif()
   add_executable(vdb_host_window_tests ../tests/vdb_host_window_tests.cpp)
   target_link_libraries(vdb_host_window_tests PRIVATE vdb_local_host_ui)
   set_target_properties(vdb_host_window_tests PROPERTIES AUTOMOC OFF RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
@@ -89,6 +99,9 @@ if(PDS_BUILD_TESTS)
     --agent "$<TARGET_FILE:paleo_vdb_local_agent>" --helper-port 0 --port 0
     --host-ui-verifier "$<TARGET_FILE:vdb_host_window_tests>")
   set_tests_properties(vdb_host_window_contract PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 240)
+  if(PDS_VDB_SIMULATOR_ROOT)
+    set_property(TEST vdb_host_window_contract APPEND PROPERTY ENVIRONMENT "PDS_VDB_VERIFY_REFERENCE_UI=1")
+  endif()
   paleo_add_vdb_test_binary(vdb_test_field_matrix ../examples/vdb_workstation/field_catalog.cpp)
   add_test(NAME vdb_attachment_field_matrix COMMAND "${Python3_EXECUTABLE}" -B
     "${_vdb_simulator_tests}/group_expectations.py" --exporter "$<TARGET_FILE:vdb_test_field_matrix>")
@@ -102,6 +115,27 @@ if(PDS_BUILD_TESTS)
     "${_vdb_simulator_tests}/all_groups.py" --driver "$<TARGET_FILE:vdb_group_acceptance>"
     --agent "$<TARGET_FILE:paleo_vdb_local_agent>")
   set_tests_properties(vdb_all_groups_contract PROPERTIES TIMEOUT 900)
+  if(PDS_VDB_SIMULATOR_ROOT)
+    paleo_add_vdb_test_binary(vdb_site_sample_tests site_sample_tests.cpp)
+    target_sources(vdb_site_sample_tests PRIVATE projection_acceptance.cpp)
+    add_dependencies(vdb_site_sample_tests paleo_vdb_local_agent)
+    add_test(NAME vdb_site_sample_contract COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/../tests/vdb_site_sample.py" --simulator "${_vdb_simulator_tests}"
+      --driver "$<TARGET_FILE:vdb_site_sample_tests>" --agent "$<TARGET_FILE:paleo_vdb_local_agent>")
+    set_tests_properties(vdb_site_sample_contract PROPERTIES TIMEOUT 180)
+    add_test(NAME vdb_target_crs_contract COMMAND "${Python3_EXECUTABLE}" -B
+      "${CMAKE_CURRENT_SOURCE_DIR}/../tests/vdb_target_crs.py" --simulator "${_vdb_simulator_tests}"
+      --driver "$<TARGET_FILE:vdb_site_sample_tests>" --agent "$<TARGET_FILE:paleo_vdb_local_agent>")
+    set_tests_properties(vdb_target_crs_contract PROPERTIES TIMEOUT 180)
+    if(PDS_VDB_TEST_OPENSSL)
+      foreach(profile IN ITEMS self-signed chain)
+        add_test(NAME vdb_site_sample_https_${profile} COMMAND "${Python3_EXECUTABLE}" -B
+          "${CMAKE_CURRENT_SOURCE_DIR}/../tests/vdb_site_sample.py" --simulator "${_vdb_simulator_tests}"
+          --driver "$<TARGET_FILE:vdb_site_sample_tests>" --agent "$<TARGET_FILE:paleo_vdb_local_agent>" --tls ${profile})
+        set_tests_properties(vdb_site_sample_https_${profile} PROPERTIES TIMEOUT 180)
+      endforeach()
+    endif()
+  endif()
   add_test(NAME vdb_simulator_wire_contract COMMAND "${Python3_EXECUTABLE}" -B
     "${_vdb_simulator_tests}/test_protocol.py")
   add_test(NAME vdb_simulator_fixtures COMMAND "${Python3_EXECUTABLE}" -B

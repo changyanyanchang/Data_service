@@ -22,6 +22,7 @@ bool sealVdbAsset(const ProjectStore& store, const QString& input, VdbFileFormat
                   std::string& error, const CancelCheck& cancelled);
 bool ensureVdbSchema(ProjectStore& store, std::string& error);
 bool checkVdbSchema(const ProjectStore& store, std::string& error);
+bool sameVdbDeclaredCrs(const std::string& first,const std::string& second);
 QString vdbModelJson(const VdbCodecProfile& model);
 bool loadVdbBinding(const ProjectStore& store, const std::string& id, VdbBinding& out,
                     std::string& error);

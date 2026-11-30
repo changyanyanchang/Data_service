@@ -105,8 +105,43 @@ static void sessions() {
     fails(TransportFailure::Authentication,[&]{t->sources();});
     f.verify();
 }
+static void lookupContracts() {
+    Fixture f;
+    auto transport=TransportFixture::create(f.settings(),f.port());
+    fails(TransportFailure::Authentication,[&]{transport->localUser();});
+    f.login();transport->authenticate();
+    const QJsonObject obj{{"id","90071992547409933"},{"code","wire-code"},{"name","display name"}};
+    const auto page=[](const QJsonObject& row){return QJsonObject{{"current",1},{"total",1},{"records",QJsonArray{row}}};};
+    f.expect("GET","/resource/pageBosByArea?current=1&size=3&bo=A%26B",success(page(obj)));
+    const auto areas=transport->workAreas(1,3,"A&B");
+    demand(areas.records.at(0).id=="90071992547409933" && areas.records.at(0).code=="wire-code","Lost area identity");
+    f.expect("GET","/resource/pageBosByBot?current=1&size=2&bot=bore&projectId=p%26q&bo=want",success(page(obj)));
+    demand(transport->objects("bore",1,2,"p&q","want").records.at(0).name=="display name","Missing object name");
+    fails(TransportFailure::InvalidArgument,[&]{transport->objects("",1,2);});
+    fails(TransportFailure::InvalidArgument,[&]{transport->workAreas(1,0);});
+    f.expect("GET","/projectBoRelInfo/getProjectList?current=1&size=7&projectName=name&userName=user",
+             success(page(QJsonObject{{"projectId","p"},{"projectName","display"},{"createBy","creator"}})));
+    demand(transport->projects(1,7,"name","user").records.at(0).creator=="creator","Missing project creator");
+    const QJsonArray crs{QJsonObject{{"code","4326"},{"description","WGS 84"},{"wkt","WKT from server"}}};
+    f.expect("POST","/crs/getCrsListByPage?current=2&size=1&isCodeSearch=true&keyword=4326",success(crs),
+             [](const Request& r){demand(r.body.isEmpty(),"Unexpected query-mode CRS body");});
+    demand(transport->crs(true,2,1,"4326").at(0).wkt=="WKT from server","Changed WKT");
+    f.expect("POST","/crs/getCrsListByPage",success(crs),[](const Request& r){
+        demand(r.object()==QJsonObject{{"current",1},{"size",1},{"isCodeSearch",false},{"keyword","WGS 84"}},"Invalid CRS JSON form");
+    });
+    demand(transport->crs(false,1,1,"WGS 84",CrsParameterLocation::JsonBody).at(0).code=="4326","Missing CRS code");
+    QJsonObject user{{"software","fixture"},{"softwareVersion","2.0"},{"loginName","user"}};
+    f.expect("POST","/decryptTicket",success(user),[](const Request& r){
+        demand(r.object()==QJsonObject{{"ticket","fixture-ticket"}},"Wrong decryptTicket body");
+    });
+    demand(transport->localUser().loginName=="user","Missing authenticated user");
+    user["software"]="other";f.expect("POST","/decryptTicket",success(user));
+    fails(TransportFailure::Authentication,[&]{transport->localUser();});
+    fails(TransportFailure::Authentication,[&]{transport->workAreas(1,1);});
+    f.verify();
+}
 int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);
-    try {ordinary();multipart();sessions();return 0;}
+    try {ordinary();multipart();sessions();lookupContracts();return 0;}
     catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }

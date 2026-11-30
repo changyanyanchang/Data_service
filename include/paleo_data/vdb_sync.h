@@ -11,11 +11,15 @@ struct ReceiveScope {
     std::string bindingId, packageId, bot, startTime, endTime;
     std::vector<std::string> bos;
     int pageSize = 100;
+    std::string targetCrs; // Optional §4.9 destination WKT, fixed for this scan.
 };
 struct ReceiveTask {
     long long id=0, revision=0;
     std::string bindingId, resourceId, resourceName, typeId, bo, bot, crs, format;
     std::string packageId, logId, fileId, stage, diagnostic;
+    // Present once the original is sealed, including for records held for review.
+    std::string storedPath, sha256;
+    std::string targetCrs; // crs is the source catalog declaration, before conversion.
 };
 class WorkstationSync {
 public:

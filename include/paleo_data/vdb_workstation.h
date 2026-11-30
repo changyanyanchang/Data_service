@@ -56,6 +56,14 @@ public:
     std::vector<DatasetChoice> availableDatasets(const TransportSettings&,bool upload,const std::string& packageId={},
                                                 const std::string& relatedSoftwareId={}) const;
     std::vector<SoftwareInfo> availableSoftware(const TransportSettings&,bool related=false) const;
+    Page<ObjectChoice> availableWorkAreas(const TransportSettings&,int current,int size,const std::string& name={}) const;
+    Page<ObjectChoice> availableObjects(const TransportSettings&,const std::string& bot,int current,int size,
+                                        const std::string& projectId={},const std::string& name={}) const;
+    Page<ProjectChoice> availableProjects(const TransportSettings&,int current,int size,const std::string& name={},
+                                          const std::string& userName={}) const;
+    std::vector<CrsChoice> availableCrs(const TransportSettings&,bool codeSearch,int current,int size,
+                                       const std::string& keyword={},CrsParameterLocation location=CrsParameterLocation::Query) const;
+    WorkstationUser localUser(const TransportSettings&) const;
     Page<Package> availablePackages(const TransportSettings&,int page,int size,const std::string& source={}) const;
     std::vector<std::string> availableReceivers(const TransportSettings&) const;
     WorkspaceRef identifyProject(const std::string& directory) const;

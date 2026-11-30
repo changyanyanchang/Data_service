@@ -53,14 +53,21 @@ struct Dataset {
 };
 struct SoftwareInfo { std::string id, name, code, version; };
 struct Package { std::string id, name; };
+struct ObjectChoice { std::string id, code, name; };
+struct ProjectChoice { std::string id, name, creator; };
+struct CrsChoice { std::string code, description, wkt; };
+enum class CrsParameterLocation { Query, JsonBody }; // V2.7 §4.19 table and example respectively.
+struct WorkstationUser { std::string software, softwareVersion, loginName; };
 template<class T> struct Page {
     std::int64_t current = 0, total = 0;
     std::vector<T> records;
+    int excludedRecords = 0; // Wire rows outside the explicitly selected dataset IDs.
 };
 struct ResourceQuery {
     std::string bot, projectId, packageId, startTime, endTime, source, creator, resourceName;
     std::vector<std::string> typeIds, bos;
     int current = 1, size = 100;
+    bool omitOtherDatasets = false; // A shared list can also contain another producer's typeId.
 };
 struct Resource {
     std::string resourceId, typeId, typeCode, dataType, resourceName, bo, bot, crs;
@@ -109,6 +116,13 @@ public:
     const std::optional<MultipartProfile>& multipartProfile() const noexcept;
     void clearSession();
     std::vector<SoftwareInfo> sources();
+    Page<ObjectChoice> workAreas(int current,int size,const std::string& name={});
+    Page<ObjectChoice> objects(const std::string& bot,int current,int size,const std::string& projectId={},
+                               const std::string& name={});
+    Page<ProjectChoice> projects(int current,int size,const std::string& name={},const std::string& userName={});
+    std::vector<CrsChoice> crs(bool codeSearch,int current,int size,const std::string& keyword={},
+                               CrsParameterLocation location=CrsParameterLocation::Query);
+    WorkstationUser localUser();
     Page<Package> packages(int current, int size, const std::string& software = {},
                            const std::string& creator = {});
     std::vector<Dataset> datasets(bool upload, const std::string& packageId = {},

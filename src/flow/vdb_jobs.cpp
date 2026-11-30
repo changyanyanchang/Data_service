@@ -60,9 +60,11 @@ bool knownCommand(ProjectStore& st,const std::string& cmd,const QString& target,
 }
 bool VdbJobs::get(long long id,VdbJob& out,std::string& e)const{
     e.clear();out={};auto& st=service_.impl_->store;QSqlQuery r;
-    if(!checkVdbSchema(st,e)||!st.exec("SELECT command,revision,target,stage,owner,generation,log_id,evidence,error FROM vdb_exchange_job WHERE id=?",{id},e,&r))return false;
+    if(!checkVdbSchema(st,e)||!st.exec("SELECT j.command,j.revision,j.target,j.stage,j.owner,j.generation,j.log_id,j.evidence,j.error,v.crs "
+        "FROM vdb_exchange_job j JOIN vdb_geo_revision v ON v.id=j.revision WHERE j.id=?",{id},e,&r))return false;
     if(!r.next())return fail(e,"VdbJobNotFound");
     VdbJob j;j.id=id;j.commandId=s(r.value(0).toString());j.revision=r.value(1).toLongLong();j.target=parseTarget(r.value(2).toString());
+    if(j.target.crs.empty())j.target.crs=s(r.value(9).toString());
     j.stage=VdbJobStage(r.value(3).toInt());j.owner=s(r.value(4).toString());j.generation=r.value(5).toLongLong();
     j.logId=s(r.value(6).toString());j.evidence=s(r.value(7).toString());j.error=s(r.value(8).toString());r.finish();
     if(!st.exec("SELECT name,hash,path,file_id,bytes FROM vdb_exchange_send_file WHERE job=? ORDER BY seq",{id},e,&r))return false;
@@ -89,6 +91,8 @@ bool VdbJobs::confirm(const std::string& cmd,long long ver,const VdbSendOptions&
     if(job)return get(job,out,e);
     VdbRevision r;VdbBinding origin;
     if(!p.revision(ver,r,e)||!p.binding(r.bindingId,origin,e))return false;
+    if(!target.crs.empty() && !r.crs.empty() && !sameVdbDeclaredCrs(target.crs,r.crs))
+        return fail(e,"VdbOutgoingCrsMismatch");
     if(r.currentRevisionId!=ver || b.uploadModel.typeCode!=origin.downloadModel.typeCode)return fail(e,"VdbStaleOrIncompatibleRevision");
     if(r.members.size()>1 && b.memberManifestReference.empty())return fail(e,"VdbManifestRequired");
     if(!target.memberNames.empty() && target.memberNames.size()!=r.members.size())return fail(e,"VdbOutgoingMemberCountMismatch");
@@ -113,6 +117,19 @@ bool VdbJobs::confirm(const std::string& cmd,long long ver,const VdbSendOptions&
             for(long long pos=0;pos<m.recordCount;pos+=512){
                 std::vector<VdbRecord> page;
                 if(!p.records(ver,int(i),pos,512,page,e))return false;
+                // A local field edit can change the JSON declaration independently
+                // of the frozen revision's CRS. Check the bytes we are about to send.
+                const auto& outgoingCrs=target.crs.empty()?r.crs:target.crs;
+                if(b.uploadModel.typeCode=="VDB_1" && !outgoingCrs.empty()){
+                    for(const auto& record:page){
+                        for(const auto& field:record.properties){
+                            if(field.wireCode!="Horizontal_coordinate_system")continue;
+                            const auto declaration=QJsonDocument::fromJson("["+QByteArray::fromStdString(field.valueJson)+"]").array().at(0).toString();
+                            if(!declaration.isEmpty() && !sameVdbDeclaredCrs(s(declaration),outgoingCrs))
+                                return fail(e,"VdbOutgoingCrsMismatch");
+                        }
+                    }
+                }
                 rows.insert(rows.end(),std::make_move_iterator(page.begin()),std::make_move_iterator(page.end()));
             }
             path=tmp.filePath(QString::number(i)+".json");

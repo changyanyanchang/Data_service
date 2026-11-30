@@ -3,6 +3,7 @@
 #include "paleo_data/vdb_workstation.h"
 #include <QAction>
 #include <QApplication>
+#include <QComboBox>
 #include <QDeadlineTimer>
 #include <QDialog>
 #include <QFile>
@@ -86,6 +87,29 @@ void verify(const QString& directory,const QString& receiptPath,const QString& e
     const auto lines=values->toPlainText().split('\n');
     check(lines.size()==4 && lines[0]=="修订 "+a && lines[1].contains("MD = 141.25") && lines[2]=="修订 "+b
           && lines[1].contains("SIDE-1") && lines[3].contains("MD = 142.75"),"Revision values or identities changed");
+    if(qEnvironmentVariableIsSet("PDS_VDB_VERIFY_REFERENCE_UI")){
+        auto* kind=control<QComboBox>(*view,"vdbReferenceKind");
+        auto* results=control<QTableWidget>(*view,"vdbReferenceResults");
+        const auto press=[&](const QString& title){
+            for(auto* button:view->findChildren<QPushButton*>()){
+                if(button->text()==title){button->click();return;}
+            }
+            throw std::runtime_error("Missing reference action");
+        };
+        for(const auto& label:QStringList{"项目","工区","接收对象","回传对象","下载目标坐标系","成果文件坐标系"}){
+            kind->setCurrentText(label);press("查询平台");
+            waitFor([&]{return results->rowCount()>0;},"Platform lookup returned no options");
+            results->selectRow(0);press("使用选中项");
+            check(status->toPlainText().contains("已填入"),"Could not apply selected platform result");
+            if(label=="项目")
+                check(control<QLineEdit>(*view,"vdbReferenceProject")->text()=="sim-project","Wrong project field");
+            if(label=="下载目标坐标系")
+                check(control<QLineEdit>(*view,"vdbReferenceDownloadCrs")->text()==results->item(0,2)->text(),
+                      "Download target did not receive the chosen coordinate definition");
+        }
+        press("核对当前工作站用户");
+        waitFor([&]{return status->toPlainText().contains("当前用户");},"Local helper did not resolve the working identity");
+    }
     const QJsonObject evidence{{"project",directory},{"source",expected["sourceResourceId"]},{"result",expected["resultId"]},
         {"toolbar",action->text()},{"downloadGrants",21},{"uploadGrants",19},{"published",inbox->rowCount()},
         {"jobId",jobs->item(0,0)->text()},{"jobStage",jobs->item(0,3)->text()},{"frozenRevision",a},{"currentRevision",b},

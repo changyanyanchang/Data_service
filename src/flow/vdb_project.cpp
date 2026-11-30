@@ -172,6 +172,13 @@ bool prepareMembers(ProjectStore& st,const VdbResourceInput& r,const VdbCodecPro
             materializedBytes+=f.asset.bytes;
         }
         if(!decodeVdbFile(model,item.format,s(f.asset.absolutePath),f.decoded,error,cancel))return false;
+        if(r.verifyConvertedCrs){
+            for(const auto& well:f.decoded.model.wells){
+                const auto& header=well.wellInfo.headerDetails;
+                if(header && !header->declaredCrs.empty() && !sameVdbDeclaredCrs(r.crs,header->declaredCrs))
+                    return fail(error,"VdbConvertedCrsMismatch");
+            }
+        }
         const auto& display=r.files.size()==1 && !r.resourceName.empty()?r.resourceName:item.member;
         if(item.format==VdbFileFormat::Las)
             for(auto& well:f.decoded.model.wells) for(auto& logs:well.wellbore.logSets)logs.logSetName=display;

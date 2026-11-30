@@ -95,7 +95,8 @@ QSslCertificate loadCertificate(const std::string& path) {
 }
 Transport::Impl::Impl(TransportSettings value, std::optional<MultipartProfile> profile, unsigned short port)
     : settings(std::move(value)), multipart(std::move(profile)), base(checkedBase(settings.expectedBaseUrl)),
-      helper(QStringLiteral("http://127.0.0.1:%1/getTicket").arg(port)) {
+      helper(QStringLiteral("http://127.0.0.1:%1/getTicket").arg(port)),
+      decryptHelper(helper.resolved(QUrl(QStringLiteral("/decryptTicket")))) {
     require(QCoreApplication::instance(),"Transport requires a running Qt application");
     require(!settings.software.empty() && !settings.softwareVersion.empty(),"Missing registered software identity");
     require(settings.inactivityTimeoutMs > 0 && settings.maxControlBytes > 0 && settings.maxDownloadBytes > 0,
@@ -228,13 +229,13 @@ QByteArray Transport::Impl::receive(QNetworkReply* raw, QIODevice* output, Downl
         receipt->bytes=size;
         receipt->sha256=hash.result().toHex().toStdString();
         receipt->contentDisposition=disposition.toStdString();
-    } else if (reply->url()!=helper) {
+    } else if (reply->url()!=helper && reply->url()!=decryptHelper) {
         check(mime=="application/json","VDB control response must be application/json");
     }
     return body;
 }
 QJsonValue Transport::Impl::decoded(QNetworkReply* reply) {
-    const bool isHelper = reply->url() == helper;
+    const bool isHelper = reply->url()==helper || reply->url()==decryptHelper;
     const auto doc = QJsonDocument::fromJson(receive(reply));
     check(doc.isObject(),"Invalid VDB control response");
     const auto obj = doc.object();
@@ -251,8 +252,8 @@ QJsonValue Transport::Impl::decoded(QNetworkReply* reply) {
 QJsonValue Transport::Impl::get(const QByteArray& path,const QUrlQuery& query) {
     return decoded(network.get(request(target(path,query))));
 }
-QJsonValue Transport::Impl::post(const QByteArray& path,const QJsonValue& value) {
-    auto r = request(target(path));
+QJsonValue Transport::Impl::post(const QByteArray& path,const QJsonValue& value,const QUrlQuery& query) {
+    auto r = request(target(path,query));
     QByteArray body;
     if (!value.isUndefined()) {
         r.setHeader(QNetworkRequest::ContentTypeHeader,"application/json");
@@ -280,5 +281,19 @@ void Transport::authenticate() {
     check(std::all_of(candidate.begin(),candidate.end(),[](unsigned char b){return b>=33 && b<127;}),
           "Invalid helper credential");
     i.ticket=std::move(candidate);
+}
+WorkstationUser Transport::localUser() {
+    auto& i=*impl_;
+    if(i.ticket.isEmpty())throw TransportError(Failure::Authentication,"No authenticated workstation session");
+    auto r=i.request(i.decryptHelper,true);
+    r.setHeader(QNetworkRequest::ContentTypeHeader,"application/json");
+    const auto body=QJsonDocument(QJsonObject{{"ticket",QString::fromLatin1(i.ticket)}}).toJson(QJsonDocument::Compact);
+    const auto obj=object(i.decoded(i.network.post(r,body)),"Invalid local user response");
+    WorkstationUser user{field(obj,"software"),field(obj,"softwareVersion"),field(obj,"loginName")};
+    if(user.software!=i.settings.software || user.softwareVersion!=i.settings.softwareVersion){
+        i.clear();
+        throw TransportError(Failure::Authentication,"Local user belongs to another software session");
+    }
+    return user;
 }
 } // namespace paleo::data::vdb

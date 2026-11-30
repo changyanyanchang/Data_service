@@ -32,6 +32,7 @@ struct VdbResourceInput {
     // same transaction that publishes the objects.
     long long inboxId = 0, inboxGeneration = 0;
     std::string inboxOwner;
+    bool verifyConvertedCrs=false; // Target was selected for this conversion, check file declarations.
 };
 struct VdbPublication {
     long long objectId = 0, revisionId = 0, currentRevisionId = 0;

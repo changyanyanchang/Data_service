@@ -65,8 +65,9 @@ QString scopeJson(const ReceiveScope& scope) {
     std::sort(bos.begin(),bos.end());
     QJsonArray array;
     for(const auto& bo:bos) array.append(q(bo));
-    return json(QJsonArray{q(scope.bindingId),q(scope.packageId),q(scope.bot),q(scope.startTime),
-                           q(scope.endTime),scope.pageSize,array});
+    QJsonArray encoded{q(scope.bindingId),q(scope.packageId),q(scope.bot),q(scope.startTime),q(scope.endTime),scope.pageSize,array};
+    if(!scope.targetCrs.empty())encoded.append(q(scope.targetCrs)); // Keep the legacy signature when omitted.
+    return json(encoded);
 }
 
 bool scanState(ProjectStore& st,const std::string& id,const QString& encoded,
@@ -80,6 +81,7 @@ bool scanState(ProjectStore& st,const std::string& id,const QString& encoded,
 }
 
 constexpr auto taskColumns="id,revision,binding,resource,name,type_id,bo,bot,crs,format,package_id,log_id,file_id,stage,error";
+const QString targetCrsColumn=QStringLiteral("(SELECT json_extract(scope,'$[7]') FROM vdb_exchange_scan WHERE id=vdb_exchange_inbox.scan_id)");
 ReceiveTask taskFrom(const QSqlQuery& row) {
     const auto str=[&](int i){return s(row.value(i).toString());};
     return {row.value(0).toLongLong(),row.value(1).toLongLong(),str(2),str(3),str(4),str(5),
@@ -176,7 +178,7 @@ bool WorkstationSync::discover(const std::string& scanId,const ReceiveScope& sco
     error.clear();
     auto& st=service_.impl_->store;
     if(st.readOnly)return fail(error,"VdbWritableProjectRequired");
-    if(scanId.empty() || scope.bot.empty() || scope.pageSize<=0 || scope.pageSize>1000 ||
+    if(scanId.empty() || scope.bot.empty() || scope.pageSize<=0 || scope.pageSize>1000 || scope.targetCrs.size()>64*1024 ||
        (scope.packageId.empty() && (scope.startTime.empty()||scope.endTime.empty())) ||
        (!scope.startTime.empty() && !scope.endTime.empty() && scope.startTime>scope.endTime))
         return fail(error,"VdbReceiveScopeInvalid");
@@ -198,15 +200,27 @@ bool WorkstationSync::discover(const std::string& scanId,const ReceiveScope& sco
         query.bot=scope.bot;query.projectId=binding.projectId;query.packageId=scope.packageId;
         query.startTime=scope.startTime;query.endTime=scope.endTime;query.typeIds={binding.typeId};
         query.bos=scope.bos;query.current=page;query.size=scope.pageSize;
+        query.omitOtherDatasets=true;
         const auto found=transport_.resources(query);
+        const auto wireRows=static_cast<qint64>(found.records.size())+found.excludedRecords;
         const auto offset=(static_cast<qint64>(page)-1)*scope.pageSize;
-        const auto end=offset+static_cast<qint64>(found.records.size());
-        if(found.total<0 || end>found.total || (end<found.total && int(found.records.size())!=scope.pageSize) ||
+        const auto end=offset+wireRows;
+        if(found.total<0 || end>found.total || (end<found.total && wireRows!=scope.pageSize) ||
            page==std::numeric_limits<int>::max()) return fail(error,"VdbScanPageCoverageChanged");
         Transaction tx(st,error);
         int actualPage=0;bool alreadyDone=false;
         if(!tx.active || !scanState(st,scanId,encoded,actualPage,alreadyDone,error))return false;
         if(actualPage!=page || alreadyDone){finished=alreadyDone;return tx.commit(error);}
+        // Older projects have only the page checkpoint. Start tracking their wire total
+        // on the next page; keep this extension local to a writable discovery operation.
+        QSqlQuery snapshot;
+        if(!st.exec("CREATE TABLE IF NOT EXISTS vdb_exchange_scan_page(scan_id TEXT NOT NULL REFERENCES vdb_exchange_scan(id),"
+                   "page INTEGER NOT NULL,total INTEGER NOT NULL,wire_rows INTEGER NOT NULL,excluded INTEGER NOT NULL,duplicates INTEGER NOT NULL,"
+                   "PRIMARY KEY(scan_id,page)) WITHOUT ROWID",{},error) ||
+           !st.exec("SELECT total FROM vdb_exchange_scan_page WHERE scan_id=? ORDER BY page LIMIT 1",{q(scanId)},error,&snapshot))return false;
+        if(snapshot.next() && snapshot.value(0).toLongLong()!=found.total)return fail(error,"VdbScanPageCoverageChanged");
+        snapshot.finish();
+        int duplicates=0;
         for(const auto& r:found.records){
             if(r.typeId!=binding.typeId || r.typeCode!=binding.downloadModel.typeCode ||
                (!r.bot.empty() && r.bot!=scope.bot) ||
@@ -214,18 +228,24 @@ bool WorkstationSync::discover(const std::string& scanId,const ReceiveScope& sco
                 return fail(error,"VdbResourceOutsideScope");
             const auto* model=vdbDatasetByCode(r.typeCode);
             const bool ok=fileFormat(r.dataType)==model->formats[0] && !r.resourceName.empty();
+            QSqlQuery write;
             if(!st.exec("INSERT INTO vdb_exchange_inbox(scan_id,binding,resource,name,type_id,bo,bot,crs,format,package_id,stage,error) "
                         "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(scan_id,resource,type_id) DO NOTHING",
                 {q(scanId),q(binding.id),q(r.resourceId),q(r.resourceName),q(r.typeId),q(r.bo),q(scope.bot),
-                 q(r.crs),q(r.dataType),q(scope.packageId),ok?"discovered":"review",ok?QVariant():QVariant("VdbResourceMetadataMismatch")},error))return false;
-        }
-        if(end==found.total){
-            QSqlQuery count;
-            if(!st.exec("SELECT COUNT(*) FROM vdb_exchange_inbox WHERE scan_id=?",{q(scanId)},error,&count) || !count.next())return false;
-            if(count.value(0).toLongLong()!=found.total)return fail(error,"VdbScanPageCoverageChanged");
+                 q(r.crs),q(r.dataType),q(scope.packageId),ok?"discovered":"review",ok?QVariant():QVariant("VdbResourceMetadataMismatch")},error,&write))return false;
+            if(write.numRowsAffected()==0){
+                ++duplicates;
+                QSqlQuery prior;
+                if(!st.exec("SELECT 1 FROM vdb_exchange_inbox WHERE scan_id=? AND resource=? AND type_id=? AND name=? "
+                            "AND bo=? AND bot=? AND crs=? AND format=?",{q(scanId),q(r.resourceId),q(r.typeId),q(r.resourceName),
+                             q(r.bo),q(scope.bot),q(r.crs),q(r.dataType)},error,&prior))return false;
+                if(!prior.next())return fail(error,"VdbDuplicateResourceMetadataChanged");
+            }
         }
         const bool done=end==found.total;
-        if(!st.exec("UPDATE vdb_exchange_scan SET page=?,done=? WHERE id=? AND page=?",{page+1,done,q(scanId),page},error) ||
+        if(!st.exec("INSERT INTO vdb_exchange_scan_page VALUES(?,?,?,?,?,?)",
+            {q(scanId),page,qlonglong(found.total),wireRows,found.excludedRecords,duplicates},error) ||
+           !st.exec("UPDATE vdb_exchange_scan SET page=?,done=? WHERE id=? AND page=?",{page+1,done,q(scanId),page},error) ||
            !tx.commit(error))return false;
         finished=done;
         return true;
@@ -238,8 +258,13 @@ bool WorkstationSync::listInbox(DataService& service,long long after,int limit,s
     const auto& st=service.impl_->store;
     QSqlQuery rows;
     if(!checkVdbSchema(st,error) || !st.exec(QString("SELECT ")+taskColumns+
-        " FROM vdb_exchange_inbox WHERE id>? ORDER BY id LIMIT ?",{after,limit},error,&rows))return false;
-    while(rows.next())result.push_back(taskFrom(rows));
+        ",local_path,sha,"+targetCrsColumn+" FROM vdb_exchange_inbox WHERE id>? ORDER BY id LIMIT ?",{after,limit},error,&rows))return false;
+    while(rows.next()){
+        auto task=taskFrom(rows);
+        task.storedPath=s(rows.value(15).toString());task.sha256=s(rows.value(16).toString());
+        task.targetCrs=s(rows.value(17).toString());
+        result.push_back(std::move(task));
+    }
     return true;
 }
 bool WorkstationSync::inbox(long long after,int limit,std::vector<ReceiveTask>& result,std::string& error)const {
@@ -260,17 +285,22 @@ bool WorkstationSync::receiveStep(long long id,const std::vector<WellboreRef>& o
     {
         Transaction tx(st,error);
         QSqlQuery row;
-        if(!tx.active || !st.exec(QString("SELECT ")+taskColumns+",generation,local_path,sha,disposition,lease_end>unixepoch(),next_attempt>unixepoch() "
-            "FROM vdb_exchange_inbox WHERE id=?",{id},error,&row))return false;
+        if(!tx.active || !st.exec(QString("SELECT ")+taskColumns+",generation,local_path,sha,disposition,lease_end>unixepoch(),next_attempt>unixepoch(),"
+            "(SELECT done FROM vdb_exchange_scan WHERE id=vdb_exchange_inbox.scan_id),"+targetCrsColumn+
+            " FROM vdb_exchange_inbox WHERE id=?",{id},error,&row))return false;
         if(!row.next())return fail(error,"VdbInboxNotFound");
         task=taskFrom(row);
         generation=row.value(15).toLongLong()+1;path=row.value(16).toString();sha=row.value(17).toString();
         disposition=row.value(18).toByteArray();
         const bool occupied=row.value(19).toBool(),deferred=row.value(20).toBool();
+        const bool scanComplete=row.value(21).toBool();
+        task.targetCrs=s(row.value(22).toString());
         row.finish();
         if(!loadVdbBinding(st,task.bindingId,binding,error) || !correctSession(binding,session_,error))return false;
         if(task.stage=="published" || task.stage=="conflict")return tx.commit(error);
         if(task.stage=="failed" || task.stage=="review"){error=task.diagnostic;return false;}
+        // Another page can repeat this identity with different ownership or metadata.
+        if(task.stage=="discovered" && !scanComplete)return fail(error,"VdbScanNotComplete");
         if(occupied)return fail(error,"VdbReceiveLeaseBusy");
         if(task.stage=="requesting"){
             if(!st.exec("UPDATE vdb_exchange_inbox SET stage='review',error='VdbReceiveConversionUnknown',owner=NULL,lease_end=0 WHERE id=?",
@@ -331,7 +361,7 @@ bool WorkstationSync::receiveStep(long long id,const std::vector<WellboreRef>& o
             if(!update("stage='requesting',error=NULL",{},false))return false;
             task.stage="requesting";
             const auto logs=transport_.requestDownload(task.bot,task.typeId,
-                {{task.resourceId,task.bo,task.bot,task.resourceName}},task.crs);
+                {{task.resourceId,task.bo,task.bot,task.resourceName}},task.targetCrs.empty()?task.crs:task.targetCrs);
             if(logs.size()!=1 || logs.front().resourceId!=task.resourceId || logs.front().logId.empty())
                 return failure("VdbDownloadLogAssociation","review",false);
             return update("stage='converting',log_id=?,error=NULL,attempts=0,next_attempt=0",{q(logs.front().logId)},true);
@@ -374,7 +404,9 @@ bool WorkstationSync::receiveStep(long long id,const std::vector<WellboreRef>& o
         if(name.empty())return failure("VdbOriginalFileNameUnconfirmed","review",false);
         VdbResourceInput input;
         input.bindingId=binding.id;input.packageId=task.packageId;input.bo=task.bo;input.bot=task.bot;
-        input.resourceId=task.resourceId;input.resourceName=task.resourceName;input.crs=task.crs;
+        input.resourceId=task.resourceId;input.resourceName=task.resourceName;
+        input.crs=task.targetCrs.empty()?task.crs:task.targetCrs;
+        input.verifyConvertedCrs=!task.targetCrs.empty();
         input.inboxId=id;input.inboxGeneration=generation;input.inboxOwner=s(owner);
         input.files.push_back({name,task.fileId,task.logId,s(st.absolutePath(path)),s(sha),fmt,owners});
         input.files.back().generatedMemberName=generated;

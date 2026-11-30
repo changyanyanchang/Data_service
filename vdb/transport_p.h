@@ -40,7 +40,7 @@ public:
     TransportSettings settings;
     std::optional<MultipartProfile> multipart;
     QNetworkAccessManager network;
-    QUrl base, helper;
+    QUrl base, helper, decryptHelper;
     QSslConfiguration tls;
     QSslCertificate intermediate;
     QByteArray ticket;
@@ -51,7 +51,8 @@ public:
     QByteArray receive(QNetworkReply*, QIODevice* output = nullptr, DownloadReceipt* receipt = nullptr);
     QJsonValue decoded(QNetworkReply*);
     QJsonValue get(const QByteArray& path, const QUrlQuery& query = {});
-    QJsonValue post(const QByteArray& path, const QJsonValue& body = QJsonValue::Undefined);
+    QJsonValue post(const QByteArray& path, const QJsonValue& body = QJsonValue::Undefined,
+                    const QUrlQuery& query = {});
     QJsonValue form(const QByteArray& path, QHttpMultiPart&);
     void ensureMultipart() const;
 };
