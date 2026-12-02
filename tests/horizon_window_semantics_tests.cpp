@@ -232,13 +232,13 @@ void fixedSchemeAndStableTargets() {
         StratigraphicBoundary boundary;boundary.name=i?"BASE":"TOP";boundary.order=i+1;
         boundary.seismicHorizonResourceId=fixture.horizons[size_t(i)].id;scheme.boundaries.push_back(boundary);
     }
-    framework::deriveUnits(scheme);scheme.divisions[0].fractions={0.1,0.4,0.8};auto original=publishScheme(fixture,scheme);
+    framework::deriveUnits(scheme);auto original=publishScheme(fixture,scheme);
     auto query=fixture.query();query.target.schemeId="default";query.target.revision=original.revision.value;
-    query.target.subIntervalId=original.subIntervals[1].id;
-    auto pinned=fixture.read(query);check(pinned.schemeRevision==original.revision&&near(pinned.fractionTop,0.1)&&near(pinned.fractionBottom,0.4),"typed target honors fixed revision fractions");
-    auto edited=original;edited.divisions[0].fractions={0.2,0.6,0.9};auto head=publishScheme(fixture,edited,original.revision.value);
-    check(near(fixture.read(query).fractionTop,0.1),"new head never changes fixed revision query");
-    auto latest=query;latest.target.revision.clear();check(near(fixture.read(latest).fractionTop,0.2),"empty revision explicitly follows selected scheme head");
+    query.target.intervalId=original.intervals[0].id;
+    auto pinned=fixture.read(query);check(pinned.schemeRevision==original.revision&&near(pinned.fractionTop,0.)&&near(pinned.fractionBottom,1.),"typed target honors fixed revision fractions");
+    auto edited=original;edited.note="second revision";auto head=publishScheme(fixture,edited,original.revision.value);
+    check(fixture.read(query).schemeRevision==original.revision,"new head never changes fixed revision query");
+    auto latest=query;latest.target.revision.clear();check(fixture.read(latest).schemeRevision==head.revision,"empty revision explicitly follows selected scheme head");
     const auto reject=[&](const SeismicHorizonWindowQuery& invalid,const std::string& message) {
         SeismicHorizonWindowResult result=pinned;
         check(!fixture.service.readSeismicHorizonWindow(invalid,result,fixture.error)&&result.traces.empty()&&result.schemeId.empty()&&!fixture.error.empty(),message);
@@ -252,7 +252,7 @@ void fixedSchemeAndStableTargets() {
     invalid=query;invalid.target.intervalId={"other-parent"};reject(invalid,"conflicting typed parent and subinterval fail");
     invalid=query;invalid.target.subIndex=3;reject(invalid,"typed subinterval and explicit subindex must agree");
     invalid=query;invalid.target.topHorizonId=fixture.horizons[1].id;reject(invalid,"resource override cannot mix with fixed scheme boundary");
-    invalid=query;invalid.target.subIntervalId={};invalid.target.unitName="missing-unit";reject(invalid,"fixed scheme with unresolved unit never uses direct resources as fallback");
+    invalid=query;invalid.target.intervalId={};invalid.target.unitName="missing-unit";reject(invalid,"fixed scheme with unresolved unit never uses direct resources as fallback");
     edited=head;for(auto& boundary:edited.boundaries)boundary.seismicHorizonResourceId=0;
     auto unlinked=publishScheme(fixture,edited,head.revision.value);invalid=query;invalid.target.revision=unlinked.revision.value;
     reject(invalid,"unlinked fixed boundaries never use current names or supplied resource fallback");

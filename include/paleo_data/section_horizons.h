@@ -19,13 +19,13 @@ struct SectionHorizonQuery {
 struct SectionHorizonCurve {
     std::string id, name, intervalId;
     long long horizonId=0;
-    int internalEdge=0; // 0 = imported major horizon; 1..3 = S1/S2, S2/S3, S3/S4
+    int internalEdge=0; // 0 for a sampled interpreted horizon; other values belong to historical output.
     bool provisional=false;
     std::vector<double> timesMs; // one value per displayed column; NaN breaks the curve
 };
 struct SectionHorizonBand {
     std::string id, name, topCurveId, bottomCurveId;
-    int subdivision=0; // 0 = whole major interval, 1..4 = S1..S4
+    int subdivision=0; // 0 for a whole interpreted interval; other values belong to historical output.
 };
 struct SectionHorizonResult {
     std::string schemeId, revision;

@@ -48,12 +48,10 @@ int main(int argc,char** argv){
       const auto it=std::find_if(result.curves.begin(),result.curves.end(),[&](const auto& c){return c.name==name;});
       check(it!=result.curves.end(),"expected curve "+name);return *it;
     };
-    check(result.curves.size()==7,"four major horizons plus three internal edges");
-    check(result.bands.size()==5,"explicit major interval plus four subinterval bands");
-    check(result.bands[1].topCurveId==named("T70").id&&result.bands[4].bottomCurveId==named("T72").id,
-          "bands use scheme surface links, never negative horizon or display sorting");
-    check(result.bands[2].topCurveId==result.bands[1].bottomCurveId&&result.bands[2].subdivision==2,
-          "S2 shares the actual S1/S2 edge");
+    check(result.curves.size()==4,"only sampled horizons are returned");
+    check(result.bands.size()==1&&result.bands[0].subdivision==0,"one full interpreted interval");
+    check(result.bands[0].topCurveId==named("T70").id&&result.bands[0].bottomCurveId==named("T72").id,
+          "band endpoints use the linked surfaces");
     check(named("T70").timesMs[0]==100&&std::abs(named("T70").timesMs[1]-110)<1e-9,"exact OWT seconds and bounded interpolation become TWT ms");
     check(std::isnan(named("T70").timesMs[2])&&std::isnan(named("T70").timesMs[3])&&std::isnan(named("T70").timesMs[4]),"explicit null, missing trace and outside remain gaps");
     check(named("T70").timesMs[5]==100&&named("NEG").timesMs[0]==-9,"duplicate column order and signed source time preserved");
@@ -63,20 +61,16 @@ int main(int argc,char** argv){
     const auto blocked=std::find_if(result.curves.begin(),result.curves.end(),[](const auto &c){return c.name=="T70";});
     check(blocked==result.curves.end()||std::isnan(blocked->timesMs[0]),"a local explicit-null corner still blocks interpolation");
     query.columns=originalColumns;check(ds.readSectionHorizons(query,result,error),error);
-    const auto edge=std::find_if(result.curves.begin(),result.curves.end(),[](const auto& c){return c.internalEdge==1;});
-    check(edge!=result.curves.end()&&edge->provisional&&edge->timesMs[0]==110&&std::isnan(edge->timesMs[2]),"provisional S1/S2 follows both actual surfaces, gaps retained");
     const auto oldRevision=committed.revision.value;
-    committed.divisions[0].fractions={.1,.5,.9};committed.divisions[0].mode="interpreted";committed.divisions[0].edgeStatus={"confirmed","confirmed","confirmed"};
+    committed.intervals[0].status="invalid";
     check(ds.commitStratigraphicScheme(committed,oldRevision,scheme,issues,error),error);
-    check(ds.readSectionHorizons(query,result,error),error);
-    const auto updated=std::find_if(result.curves.begin(),result.curves.end(),[](const auto& c){return c.internalEdge==1;});
-    check(updated!=result.curves.end()&&!updated->provisional&&updated->timesMs[0]==104,"scheme revision changes actual edge, not fixed quartiles");
+    check(ds.readSectionHorizons(query,result,error)&&result.bands.empty(),"invalid intervals have no band");
     query.revision=oldRevision;check(ds.readSectionHorizons(query,result,error),error);
-    check(result.revision==oldRevision&&result.bands.size()==5,"explicit historical revision and band topology retained");
+    check(result.revision==oldRevision&&result.bands.size()==1,"explicit historical revision and band topology retained");
     check(!ds.readSectionHorizons(query,result,error,[]{return true;})&&result.curves.empty(),"cancel has no stale output");
     check(ds.readSectionHorizons(query,result,error),"read snapshot released after cancellation");
     ds.closeProject();check(QFile::remove(file),"external volume removed to prove metadata-only query");
-    check(ds.openProjectReadOnly(root,error),error);check(ds.readSectionHorizons(query,result,error)&&result.curves.size()==7,"readonly reopen works without SEG-Y amplitudes");
+    check(ds.openProjectReadOnly(root,error),error);check(ds.readSectionHorizons(query,result,error)&&result.curves.size()==4,"readonly reopen works without SEG-Y amplitudes");
     query.columns={{120,220,true}};query.revision.clear();check(ds.readSectionHorizons(query,result,error),error);
     check(named("SPARSE").timesMs[0]==250&&result.bands.empty(),"40-line sparse grid interpolates; unrelated surfaces do not invent intervals");
     query.interpolationRadius=30;check(ds.readSectionHorizons(query,result,error)&&result.curves.empty(),"oversize cells do not create isolated interpolated islands at their centre");

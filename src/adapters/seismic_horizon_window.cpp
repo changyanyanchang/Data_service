@@ -1,4 +1,4 @@
-// 按地震层位/四等分小层（T70-T72 / T70-T72-S1..S4）读取逐道变时窗/变深窗地震数据：
+// 按地震顶底层位（T70-T72）读取逐道变时窗/变深窗地震数据：
 // 每个空间点 (inline, crossline) / (x, y) 具有由顶底层位表面决定的独立时间与深度范围。
 #include "paleo_data/service.h"
 #include "segy_reader.h"
@@ -195,21 +195,10 @@ bool resolveHorizonIdByName(const ProjectStore& st, const std::string& name, lon
 }
 
 bool resolveSchemeName(const StratigraphicScheme& scheme, const std::string& name,
-                       const StratigraphicSubInterval*& sub, const StratigraphicInterval*& interval,
+                       const StratigraphicInterval*& interval,
                        std::string& error)
 {
     size_t matches=0;
-    for(const auto& candidate:scheme.subIntervals) {
-        const auto* parent=fw::findInterval(scheme,candidate.interval);
-        const auto* top=parent?fw::findBoundary(scheme,parent->top):nullptr;
-        const auto* bottom=parent?fw::findBoundary(scheme,parent->bottom):nullptr;
-        const auto base=top&&bottom?top->name+"-"+bottom->name:std::string();
-        const auto index=std::to_string(candidate.index);
-        if(candidate.id.value==name || fw::displayName(scheme,candidate.id)==name ||
-           (!base.empty() && (name==base+"-S"+index || name==base+"-s"+index || name==base+"/S"+index || name==base+"/s"+index))) {
-            sub=&candidate;++matches;
-        }
-    }
     for(const auto& candidate:scheme.intervals) {
         const auto* top=fw::findBoundary(scheme,candidate.top);
         const auto* bottom=fw::findBoundary(scheme,candidate.bottom);
@@ -217,7 +206,6 @@ bool resolveSchemeName(const StratigraphicScheme& scheme, const std::string& nam
            (top&&bottom&&top->name+"-"+bottom->name==name)) {interval=&candidate;++matches;}
     }
     if(matches>1) {error="方案中的层段名称存在歧义，请使用强类型层段编号："+name;return false;}
-    if(sub)interval=fw::findInterval(scheme,sub->interval);
     return true;
 }
 
@@ -266,9 +254,12 @@ bool DataService::readSeismicHorizonWindow(const SeismicHorizonWindowQuery& quer
     };
     if (isCancelled()) return false;
 
-    if(query.target.topHorizonId<0 || query.target.bottomHorizonId<0 || query.target.subIndex<0 || query.target.subIndex>SubIntervalCount ||
+    if (query.target.subIndex!=0 || !query.target.subIntervalId.empty()) {
+        error="旧四等分小层不能用于新的层段窗查询";return false;
+    }
+    if(query.target.topHorizonId<0 || query.target.bottomHorizonId<0 ||
        (query.computeDepthRange && (query.maxDepthEvaluations<1 || query.maxDepthEvaluations>64000000))) {
-        error="层位资源编号、小层编号或深度计算预算无效";return false;
+        error="层位资源编号或深度计算预算无效";return false;
     }
 
     if(!st.exec("BEGIN",{},error))return false;
@@ -285,13 +276,10 @@ bool DataService::readSeismicHorizonWindow(const SeismicHorizonWindowQuery& quer
     if (!readVolume(volumeId, volume, error)) return false;
     next.volumeId = volumeId;
 
-    // 2. 解析目标层位/四等分小层（T70-T72-S1..S4 或 T70-T72）及顶底层位资源 ID 与比例区间 [fTop, fBot]
+    // 2. 解析层段的顶底层位资源 ID
     long long topHorizonId = query.target.topHorizonId;
     long long bottomHorizonId = query.target.bottomHorizonId;
-    double fTop = 0.0, fBot = 1.0;
-    int subIndex = query.target.subIndex;
     std::string unitDisplay = query.target.unitName;
-
     const bool fixedScheme=!query.target.schemeId.empty() || !query.target.revision.empty() ||
         !query.target.subIntervalId.empty() || !query.target.intervalId.empty();
     const std::string schemeId = query.target.schemeId.empty() ? "default" : query.target.schemeId;
@@ -302,29 +290,11 @@ bool DataService::readSeismicHorizonWindow(const SeismicHorizonWindowQuery& quer
         const bool foundScheme=readStratigraphicScheme(schemeId,query.target.revision,scheme,schemeErr);
         if(!foundScheme && fixedScheme) {error="指定方案或修订不可读取："+schemeErr;return false;}
         if(foundScheme) {
-        const StratigraphicSubInterval* sub = nullptr;
         const StratigraphicInterval* iv = nullptr;
-        if (!query.target.subIntervalId.empty()) {
-            sub=fw::findSubInterval(scheme,query.target.subIntervalId);
-            if(!sub) {error="指定小层编号不属于该方案修订";return false;}
-            iv = fw::findInterval(scheme, sub->interval);
-            if((!query.target.intervalId.empty() && query.target.intervalId!=sub->interval) ||
-               (subIndex>0 && subIndex!=sub->index)) {error="小层编号与父层编号或小层序号不一致";return false;}
-        } else if(!query.target.intervalId.empty()) {
+        if(!query.target.intervalId.empty()) {
             iv=fw::findInterval(scheme,query.target.intervalId);
             if(!iv) {error="指定父层编号不属于该方案修订";return false;}
-        } else if(!query.target.unitName.empty() && !resolveSchemeName(scheme,query.target.unitName,sub,iv,error))return false;
-        if (sub) {
-            subIndex = sub->index;
-            next.subIntervalId = sub->id;
-        } else {
-            if (iv && subIndex >= 1 && subIndex <= SubIntervalCount) {
-                for (const auto* s : fw::subIntervalsOf(scheme, iv->id)) {
-                    if (s->index == subIndex) { sub = s; next.subIntervalId = s->id; break; }
-                }
-            }
-        }
-
+        } else if(!query.target.unitName.empty() && !resolveSchemeName(scheme,query.target.unitName,iv,error))return false;
         if(!iv && fixedScheme) {error="指定方案修订中未找到目标层段；请提供该修订的层段编号";return false;}
         if (iv) {
             schemeTarget=true;next.schemeId=scheme.id;next.schemeRevision=scheme.revision;
@@ -350,35 +320,18 @@ bool DataService::readSeismicHorizonWindow(const SeismicHorizonWindowQuery& quer
                 if (bottomHorizonId <= 0 && !resolveHorizonIdByName(st,bb->name,bottomHorizonId,error))return false;
             }
             if (tb && bb && unitDisplay.empty()) {
-                unitDisplay = tb->name + "-" + bb->name + (subIndex >= 1 ? ("-S" + std::to_string(subIndex)) : "");
+                unitDisplay = tb->name + "-" + bb->name;
             }
 
-            std::array<double, 5> edges{0.0, 0.25, 0.50, 0.75, 1.0};
-            for (const auto& d : scheme.divisions) {
-                if (d.interval == iv->id) {
-                    edges = {0.0, d.fractions[0], d.fractions[1], d.fractions[2], 1.0};
-                    break;
-                }
-            }
-            if (subIndex >= 1 && subIndex <= SubIntervalCount) {
-                fTop = edges[size_t(subIndex - 1)];
-                fBot = edges[size_t(subIndex)];
-            }
         }
         }
     }
 
-    // 若未建 StratigraphicScheme 或直接传了 "T70-T72-S1" / "T70-T72" 名称，支持直接按层位名解析
+    // 若未建 StratigraphicScheme 或直接传了 "T70-T72" 名称，支持直接按层位名解析
     if (!fixedScheme && !schemeTarget && (topHorizonId <= 0 || bottomHorizonId <= 0) && !query.target.unitName.empty()) {
         std::string label = query.target.unitName;
         for (const std::string dash : {"\xE2\x80\x93", "\xE2\x80\x94", "~"}) {
             for (size_t p; (p = label.find(dash)) != std::string::npos;) label.replace(p, dash.size(), "-");
-        }
-        if (label.size() > 3 && (label[label.size() - 3] == '-' || label[label.size() - 3] == '/') &&
-            (label[label.size() - 2] == 'S' || label[label.size() - 2] == 's') &&
-            label.back() >= '1' && label.back() <= '4') {
-            if (subIndex <= 0) subIndex = label.back() - '0';
-            label = label.substr(0, label.size() - 3);
         }
         const auto dashPos = label.find('-');
         if (dashPos != std::string::npos) {
@@ -386,18 +339,11 @@ bool DataService::readSeismicHorizonWindow(const SeismicHorizonWindowQuery& quer
             const std::string bName = label.substr(dashPos + 1);
             if (topHorizonId <= 0 && !resolveHorizonIdByName(st,tName,topHorizonId,error))return false;
             if (bottomHorizonId <= 0 && !resolveHorizonIdByName(st,bName,bottomHorizonId,error))return false;
-            if (subIndex >= 1 && subIndex <= SubIntervalCount && fTop == 0.0 && fBot == 1.0) {
-                fTop = 0.25 * double(subIndex - 1);
-                fBot = 0.25 * double(subIndex);
-            }
         }
-    } else if (subIndex >= 1 && subIndex <= SubIntervalCount && fTop == 0.0 && fBot == 1.0) {
-        fTop = 0.25 * double(subIndex - 1);
-        fBot = 0.25 * double(subIndex);
     }
 
     if (topHorizonId <= 0 || bottomHorizonId <= 0) {
-        error = "无法解析目标层位或四等分小层的顶底地震层位资源";
+        error = "无法解析目标层段的顶底地震层位资源";
         return false;
     }
 
@@ -407,13 +353,20 @@ bool DataService::readSeismicHorizonWindow(const SeismicHorizonWindowQuery& quer
     if(!topSurf.load(*this,st,volume,topHorizonId,boundQuery,error)||
        !botSurf.load(*this,st,volume,bottomHorizonId,boundQuery,error))return false;
 
+    const bool legacySuffix=unitDisplay.size() > 3 && (unitDisplay[unitDisplay.size()-3]=='/' || unitDisplay[unitDisplay.size()-3]=='-') &&
+        (unitDisplay[unitDisplay.size()-2]=='S' || unitDisplay[unitDisplay.size()-2]=='s') &&
+        unitDisplay.back()>='1' && unitDisplay.back()<='4';
+    if (legacySuffix && unitDisplay!=topSurf.name+"-"+botSurf.name &&
+        unitDisplay!=topSurf.name+"–"+botSurf.name) {
+        error="旧四等分小层不能用于新的层段窗查询";return false;
+    }
     if (unitDisplay.empty()) {
-        unitDisplay = topSurf.name + "-" + botSurf.name + (subIndex >= 1 ? ("-S" + std::to_string(subIndex)) : "");
+        unitDisplay = topSurf.name + "-" + botSurf.name;
     }
     next.unitDisplayName = unitDisplay;
-    next.subIndex = subIndex;
-    next.fractionTop = fTop;
-    next.fractionBottom = fBot;
+    next.subIndex = 0;
+    next.fractionTop = 0.;
+    next.fractionBottom = 1.;
     next.sampleMode = query.sampleMode;
     next.fixedSampleCount = (query.sampleMode == HorizonWindowSampleMode::ResampledFixedCount)
         ? std::max(1, query.resampledSampleCount)
@@ -522,7 +475,7 @@ bool DataService::readSeismicHorizonWindow(const SeismicHorizonWindowQuery& quer
         if(!tdConv.loadFromStore(*this,st,volume,query,next,cancelled,error))return false;
     }
 
-    // 7. 计算每道在目标层位/小层下的独立时间窗口 [windowTopTimeMs, windowBottomTimeMs] 与深度范围
+    // 7. 计算每道在目标层段内的独立时间窗口 [windowTopTimeMs, windowBottomTimeMs] 与深度范围
     next.traces.resize(targetTraces.size());
     struct ValidTraceSpan {
         size_t resultIdx = 0;
@@ -586,9 +539,8 @@ bool DataService::readSeismicHorizonWindow(const SeismicHorizonWindowQuery& quer
             continue;
         }
 
-        const double spanT = botT - topT;
-        const double winTop = (topT + fTop * spanT) - std::max(0.0, query.padTopMs);
-        const double winBot = (topT + fBot * spanT) + std::max(0.0, query.padBottomMs);
+        const double winTop = topT - std::max(0.0, query.padTopMs);
+        const double winBot = botT + std::max(0.0, query.padBottomMs);
         meta.windowTopTimeMs = winTop;
         meta.windowBottomTimeMs = winBot;
         meta.thicknessTimeMs = winBot - winTop;
@@ -608,8 +560,7 @@ bool DataService::readSeismicHorizonWindow(const SeismicHorizonWindowQuery& quer
 
         const int sBegin=std::clamp(int(std::ceil((std::max(winTop,t0)-t0)/dt)),0,ns-1);
         const double lastIndex=(std::min(winBot,tEnd)-t0)/dt;
-        const bool exclusiveBottom=subIndex>=1&&subIndex<4&&winBot<=tEnd;
-        const int sEnd=std::clamp(exclusiveBottom?int(std::ceil(lastIndex))-1:int(std::floor(lastIndex)),0,ns-1);
+        const int sEnd=std::clamp(int(std::floor(lastIndex)),0,ns-1);
         if(sEnd<sBegin){meta.status=2;++next.reviewTraceCount;continue;}
         const int sCount = sEnd - sBegin + 1;
 
@@ -734,7 +685,7 @@ bool DataService::readSeismicHorizonWindow(const SeismicHorizonWindowQuery& quer
                 std::vector<float> sliceVec(tracePtr, tracePtr + batchSampleCount);
                 float* dst = next.amplitudes.data() + span.resultIdx * static_cast<size_t>(K);
                 for (int k = 0; k < K; ++k) {
-                    const double frac = (K == 1) ? 0.5 : (double(k) / double(subIndex>=1&&subIndex<4?K:K-1));
+                    const double frac = (K == 1) ? 0.5 : (double(k) / double(K-1));
                     const double tSample = meta.windowTopTimeMs + frac * (meta.windowBottomTimeMs - meta.windowTopTimeMs);
                     dst[k] = sampleTraceLinear(sliceVec, batchT0, dt, tSample);
                 }

@@ -267,7 +267,13 @@ bool DataService::listStratigraphicSchemes(std::vector<StratigraphicSchemeSummar
     if (!exists) return true;
     QSqlQuery r;
     if (!st.exec("SELECT id,name,head_revision,created FROM strat_schemes ORDER BY created,id", {}, error, &r)) return false;
-    while (r.next()) { StratigraphicSchemeSummary x; x.id = s(r.value(0).toString()); x.name = s(r.value(1).toString()); x.headRevision.value = s(r.value(2).toString()); x.created = s(r.value(3).toString()); result.push_back(x); }
+    while (r.next()) {
+        StratigraphicSchemeSummary x;
+        x.id=s(r.value(0).toString());
+        x.name=fw::schemeDisplayName(s(r.value(1).toString()));
+        x.headRevision.value=s(r.value(2).toString());x.created=s(r.value(3).toString());
+        result.push_back(x);
+    }
     return true;
 }
 
@@ -325,13 +331,10 @@ bool DataService::bindSubIntervalResult(const SubIntervalResultBinding& in, SubI
     if (!readRevision(st, b.schemeId, b.schemeRevision.value, scheme, error)) return false;
     b.schemeRevision = scheme.revision;
     if (b.subInterval.empty() && !b.aggregate) {
-        if (b.legacyLabel.empty()) { error = "新成果必须选择有效子层段"; return false; }
+        if (b.legacyLabel.empty()) { error = "新成果必须选择有效层段"; return false; }
         b.status = "legacy_unresolved"; // 历史成果：保留原标签，不悄悄归类
     } else if (!b.subInterval.empty()) {
-        const auto* sub = fw::findSubInterval(scheme, b.subInterval);
-        if (!sub) { error = "子层段不属于该方案修订"; return false; }
-        if (!b.interval.empty() && !(b.interval == sub->interval)) { error = "子层段与父单元不一致"; return false; }
-        b.interval = sub->interval; b.aggregate = false;
+        error = "新成果须选择相邻界面之间的完整层段"; return false;
     } else if (!fw::findInterval(scheme, b.interval)) { error = "父单元不属于该方案修订"; return false; }
     if (b.id.empty()) b.id = s(ix::newId());
     if (b.status.empty()) b.status = "current";
