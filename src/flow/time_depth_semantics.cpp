@@ -1,6 +1,10 @@
 #include "store/project_store.h"
+#include "correlation_time_depth_preferences.h"
 #include "paleo_data/object_descriptor.h"
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <utility>
+#include <map>
 #include <set>
 
 namespace paleo::data {
@@ -79,6 +83,12 @@ bool DataService::confirmTimeDepthSemanticsAtRevision(long long id,const std::st
            !describeDataObject(DataObjectKind::TimeDepth,id,object,error))
             return false;
     }
+    const QJsonObject evidence{{"source","time_depth_semantics"},
+        {"wellId",QString::number(object.wellId)},{"timeDepthId",QString::number(id)}};
+    const std::vector<CorrelationTimeDepthPreference> preference{{object.wellId,id,
+        QJsonDocument(evidence).toJson(QJsonDocument::Compact).toStdString()}};
+    if(!detail::mergeCorrelationTimeDepthPreferences(store,preference,error))
+        return false;
     if(!transaction.commit(error))
         return false;
     updated=std::move(object);
@@ -128,6 +138,34 @@ bool DataService::confirmTimeDepthAlignment(const std::vector<long long>& ids,
     }
     if(volumeId&&(!store.exec("UPDATE volumes SET sampling=? WHERE id=?",{json(sampling),volumeId},error)||
        !store.exec("INSERT INTO changes(kind,entity_id,description) VALUES('volume',?,?)",{volumeId,QString("与时深来源共用时间基准：%1；采样轴不变").arg(q(reference).trimmed())},error)))return false;
+    // 整来源确认同时为该来源的所有井保存逐井优选；不能只拿列表中第一口井
+    // 作示例。优选与口径在同一事务中提交，失败时口径也回滚。
+    std::vector<DataEntry> relations;
+    if(!listData("time_depth",0,relations,error))return false;
+    std::map<long long,long long> selectedByWell;
+    std::map<long long,long long> sourceByWell;
+    for(const auto& relation:relations){
+        if(!sources.count(relation.sourceId)||relation.wellId<=0)continue;
+        const auto sourceIt=sourceByWell.find(relation.wellId);
+        if(sourceIt!=sourceByWell.end()&&sourceIt->second!=relation.sourceId){
+            error="同一井在多个所选来源中各有时深关系，请先为每井明确一份关系";return false;
+        }
+        sourceByWell[relation.wellId]=relation.sourceId;
+        const auto found=selectedByWell.find(relation.wellId);
+        if(found==selectedByWell.end())selectedByWell[relation.wellId]=relation.id;
+        else if(found->second!=relation.id) {
+            // 同一来源也有多份关系时，来源级确认并未替用户选定一份；不擅自覆盖
+            // 该井已有的显式优选，也不把任意一条写成新的优选。
+            selectedByWell.erase(found);
+        }
+    }
+    std::vector<CorrelationTimeDepthPreference> preferences;
+    for(const auto& [wellId,timeDepthId]:selectedByWell){
+        const QJsonObject evidence{{"source","time_depth_alignment"},
+            {"wellId",QString::number(wellId)},{"timeDepthId",QString::number(timeDepthId)}};
+        preferences.push_back({wellId,timeDepthId,QJsonDocument(evidence).toJson(QJsonDocument::Compact).toStdString()});
+    }
+    if(!detail::mergeCorrelationTimeDepthPreferences(store,preferences,error))return false;
     return tx.commit(error);
 }
 }

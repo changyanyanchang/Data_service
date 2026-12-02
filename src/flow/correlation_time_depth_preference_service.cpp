@@ -1,4 +1,5 @@
 #include "store/project_store.h"
+#include "correlation_time_depth_preferences.h"
 #include <QJsonDocument>
 #include <QJsonParseError>
 #include <QSet>
@@ -44,6 +45,44 @@ bool validateOwnership(const ProjectStore& store,const std::vector<CorrelationTi
         if(!row.next()||row.value(0).toLongLong()!=value.wellId){error="时深优选编号不存在或不属于指定井：井 "+std::to_string(value.wellId)+"，时深 "+std::to_string(value.timeDepthId);return false;}}
     return true;
 }
+bool readStored(ProjectStore& store,std::vector<CorrelationTimeDepthPreference>& result,std::string& error){
+    QSqlQuery row;if(!store.exec("SELECT value FROM ds_meta WHERE key=?",{preferenceKey},error,&row))return false;
+    if(!row.next()){result.clear();return true;}
+    const auto stored=row.value(0).toString();row.finish();return decode(stored,result,error);
+}
+// The caller owns the transaction. No nested transaction is opened here.
+bool writeStored(ProjectStore& store,const std::vector<CorrelationTimeDepthPreference>& input,std::string& error){
+    std::vector<CorrelationTimeDepthPreference> values;if(!normalized(input,values,error))return false;
+    const auto after=encode(values);const auto serialized=json(after);if(serialized.toUtf8().size()>16*1024*1024){error="时深优选记录超过 16 MiB";return false;}
+    if(!validateOwnership(store,values,error))return false;
+    QJsonValue before(QJsonValue::Null);QSqlQuery row;
+    if(!store.exec("SELECT value FROM ds_meta WHERE key=?",{preferenceKey},error,&row))return false;
+    if(row.next()){std::vector<CorrelationTimeDepthPreference> previous;if(!decode(row.value(0).toString(),previous,error))return false;before=encode(previous);}row.finish();
+    if(before==QJsonValue(after))return true;
+    const auto audit=json(QJsonObject{{"preferenceKey",preferenceKey},{"before",before},{"after",after},{"sourceMetadataChanged",false},{"sourceArraysChanged",false}});
+    return store.exec("INSERT INTO ds_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",{preferenceKey,serialized},error)
+        &&store.exec("INSERT INTO changes(kind,entity_id,description) VALUES(?,?,?)",{"correlation_time_depth_preferences",0,audit},error);
+}
+}
+namespace detail {
+bool replaceCorrelationTimeDepthPreferences(ProjectStore& store,
+    const std::vector<CorrelationTimeDepthPreference>& values,std::string& error){
+    return writeStored(store,values,error);
+}
+bool mergeCorrelationTimeDepthPreferences(ProjectStore& store,
+    const std::vector<CorrelationTimeDepthPreference>& changes,std::string& error){
+    std::vector<CorrelationTimeDepthPreference> normalizedChanges;
+    if(!normalized(changes,normalizedChanges,error))return false;
+    if(normalizedChanges.empty())return true;
+    std::vector<CorrelationTimeDepthPreference> merged;
+    if(!readStored(store,merged,error))return false;
+    for(const auto& choice:normalizedChanges){
+        bool replaced=false;
+        for(auto& existing:merged)if(existing.wellId==choice.wellId){existing=choice;replaced=true;break;}
+        if(!replaced)merged.push_back(choice);
+    }
+    return writeStored(store,merged,error);
+}
 }
 bool DataService::readCorrelationTimeDepthPreferences(std::vector<CorrelationTimeDepthPreference>& result,std::string& error)const{
     result.clear();error.clear();QSqlQuery row;if(!impl_->store.exec("SELECT value FROM ds_meta WHERE key=?",{preferenceKey},error,&row))return false;
@@ -53,14 +92,7 @@ bool DataService::readCorrelationTimeDepthPreferences(std::vector<CorrelationTim
     if(!decode(stored,values,error))return false;result=std::move(values);return true;
 }
 bool DataService::saveCorrelationTimeDepthPreferences(const std::vector<CorrelationTimeDepthPreference>& input,std::string& error){
-    error.clear();std::vector<CorrelationTimeDepthPreference> values;if(!normalized(input,values,error))return false;
-    const auto after=encode(values);const auto serialized=json(after);if(serialized.toUtf8().size()>16*1024*1024){error="时深优选记录超过 16 MiB";return false;}
-    auto& store=impl_->store;Transaction tx(store,error);if(!tx.active||!validateOwnership(store,values,error))return false;
-    QSqlQuery row;if(!store.exec("SELECT value FROM ds_meta WHERE key=?",{preferenceKey},error,&row))return false;QJsonValue before(QJsonValue::Null);
-    if(row.next()){std::vector<CorrelationTimeDepthPreference> previous;if(!decode(row.value(0).toString(),previous,error))return false;before=encode(previous);}row.finish();
-    if(before==QJsonValue(after))return tx.commit(error);
-    const auto audit=json(QJsonObject{{"preferenceKey",preferenceKey},{"before",before},{"after",after},{"sourceMetadataChanged",false},{"sourceArraysChanged",false}});
-    return store.exec("INSERT INTO ds_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",{preferenceKey,serialized},error)
-        &&store.exec("INSERT INTO changes(kind,entity_id,description) VALUES(?,?,?)",{"correlation_time_depth_preferences",0,audit},error)&&tx.commit(error);
+    error.clear();auto& store=impl_->store;Transaction tx(store,error);if(!tx.active)return false;
+    return detail::replaceCorrelationTimeDepthPreferences(store,input,error)&&tx.commit(error);
 }
 }

@@ -156,6 +156,11 @@ struct SeismicStratigraphyBuildOptions {
     bool autoDetectTimeSign = true;    // 自动识别负 TWT（如 Petrel checkshot 海拔以下为负）并转为正双程时
     bool materializeWellTracks = true; // 同步在井上生成 '地震层位' 与 '地震小层' 分层道及 '地震层位标志层'
     bool overwriteExistingTracks = true; // 发布本方案新修订的物化道；旧修订/用户道保留。false则保留已有本方案物化道。
+    // true：同井同方案此前物化、且物化后未被修改的生成道原地刷新（道与标志层对象 id 不变，
+    // sheet/属性指向新修订），不再随每次重建积累重复道；被修改过的旧道原样保留并写入
+    // report.warnings；已不能关联层位的井，其未修改的生成道移除。时深口径确认、导入收尾等
+    // 重建路径用它；false 维持既有的"旧修订物化道一律保留"。
+    bool refreshMaterializedTracks = false;
 };
 
 struct SeismicStratigraphyBuildReport {
@@ -166,7 +171,10 @@ struct SeismicStratigraphyBuildReport {
     int subIntervalCount = 0;   // 细化生成的四等分小层总数（intervalCount * 4）
     int matchedWellCount = 0;   // 成功通过时深表关联并生成层位/小层的井数
     int skippedWellCount = 0;   // 缺少时深表或不在层位覆盖范围内的井数
-    std::vector<std::string> orderedHorizonNames; // 顶→底排序后的层位名列表
+    long long tdPointsDropped = 0;      // 各井时深表归一化时被剔除的点数（基准面以上或时间随深度回落）
+    int wellsWithDroppedTdPoints = 0;   // 有剔除点的井数；逐井明细在 warnings
+    int refreshedTrackCount = 0;        // refreshMaterializedTracks 下原地刷新的生成道数
+    std::vector<std::string> orderedHorizonNames; // 顶→底排序后的层位名列表（按共同网格点上的深浅）
     std::vector<std::string> warnings;
 };
 
