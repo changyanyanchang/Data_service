@@ -4,6 +4,9 @@
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QTemporaryDir>
@@ -11,10 +14,15 @@
 #include <QtEndian>
 #include <cmath>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <set>
 #include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
 
 using namespace paleo::data;
 namespace fw = paleo::data::framework;
@@ -722,6 +730,341 @@ static void strictSelectionAndBudgets()
     QFile file(source);CHECK(file.open(QIODevice::ReadOnly)&&file.readAll()==bytes);
 }
 
+// ---- 层序排序 / 时深归一化透明 / 物化道原地刷新（2026-12-02 缺陷修复契约）----
+// 合成 3×3 网格：inline 100/102/104、crossline 200/202/204，间距 100 m。
+static std::pair<double,double> cellXY(int il,int xl) { return {500000.0+(xl-200)*50.0,4000000.0+(il-100)*50.0}; }
+static SeismicHorizon gridHorizon(const std::string& name,const std::function<double(int,int)>& z,
+                                  const std::function<bool(int,int)>& has)
+{
+    SeismicHorizon h;h.horizonName=name;h.coordinateSystem="EPSG:32650";h.coordinateUnit="m";
+    h.timeUnit="ms";h.timeType="TWT";h.timeReference="fixture";
+    for(int il:{100,102,104})for(int xl:{200,202,204})if(has(il,xl)) {
+        const auto [x,y]=cellXY(il,xl);h.points.push_back({il,xl,x,y,z(il,xl)});
+    }
+    return h;
+}
+static WellDataset gridWell(const std::string& name,const std::vector<TimeDepthPoint>& pairs)
+{
+    WellDataset well;well.wellInfo.wellName=name;well.wellInfo.wellheadX=500000;well.wellInfo.wellheadY=4000000;
+    well.wellInfo.coordinateSystem="EPSG:32650";well.wellInfo.coordinateUnit="m";
+    well.defaultDepthInfo.depthType="MD";well.defaultDepthInfo.depthUnit="m";well.defaultDepthInfo.mdReference="KB";
+    TimeDepthTable td;td.relationName=name+"_td";td.depthInfo=well.defaultDepthInfo;td.timeUnit="ms";td.timeType="TWT";
+    td.depthTimePairs=pairs;well.timeDepthRelations.push_back(std::move(td));
+    return well;
+}
+static bool importFixture(DataService& ds,const QString& path,const QByteArray& bytes,ParsedFile& parsed,std::string& error)
+{
+    {QFile file(path);CHECK(file.open(QIODevice::WriteOnly));CHECK(file.write(bytes)==bytes.size());}
+    long long sourceId=0;
+    return ds.importPreparedFile(path.toUtf8().toStdString(),path.toUtf8().toStdString(),path.toUtf8().toStdString(),
+        QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex().toStdString(),parsed,sourceId,error);
+}
+static QJsonObject jsonObject(const QString& text) { return QJsonDocument::fromJson(text.toUtf8()).object(); }
+
+// 层位先后由共同网格点上的深浅决定，平均时间只给无共同点的层位兜底：TB 在西列
+// 浅（2860.3 ms）向东陡降到 4000 ms（均值 3620.1），TC 只在西列有值（2863.35）——
+// 按均值 TC 会排到 TB 之上，但共同点上 TC 处处更深，层序是 TA、TB、TC。
+// 同一夹具钉住时深归一化的透明性：Merge_TDR 式混排表（基准面以上为正、以下为负、
+// 采样曲线里夹着时间更早的实测点）被剔除的点数进报告与标志层 payload，不再静默；
+// TA/TB/TC 的 MD 与主仓 TimeDepthModel::normalizeCheckshots 测试用同一组数值。
+static void horizonOrderAndTimeDepthTransparency()
+{
+    QTemporaryDir temp;CHECK(temp.isValid());std::string error;DataService ds;
+    CHECK(ds.createProject(temp.filePath("model").toUtf8().toStdString(),"order",error));
+    ParsedFile parsed;parsed.kind="test";parsed.status="parsed";
+    parsed.horizons.push_back(gridHorizon("TA",[](int,int){return 2833.28;},[](int,int){return true;}));
+    parsed.horizons.push_back(gridHorizon("TB",[](int,int xl){return xl==200?2860.3:4000.0;},[](int,int){return true;}));
+    parsed.horizons.push_back(gridHorizon("TC",[](int,int){return 2863.35;},[](int,int xl){return xl==200;}));
+    parsed.wells.push_back(gridWell("W1",{{0,29.35},{25,0.58},{30,-4.99},{35,-10.54},{4195,-2829.92},{4200,-2832.16},
+        {4204,-2819.35},{4205,-2834.40},{4300,-2860.0},{4300.00005,-2860.6},{4301,-2863.35},{4305,-2865.0}}));
+    CHECK(importFixture(ds,temp.filePath("grid.txt"),"horizon-order-fixture",parsed,error));if(error.size())return;
+    SeismicStratigraphyBuildOptions options;SeismicStratigraphyBuildReport report;
+    CHECK(ds.buildSeismicStratigraphicFramework(options,report,error));
+    CHECK((report.orderedHorizonNames==std::vector<std::string>{"TA","TB","TC"}));
+    // 12 点中剔除 4 点：基准面以上 2 点、回落点 1、并入同深 1。
+    CHECK(report.tdPointsDropped==4);CHECK(report.wellsWithDroppedTdPoints==1);
+    bool warned=false;for(const auto& w:report.warnings)warned|=w.find("W1")!=std::string::npos&&w.find("12")!=std::string::npos&&w.find("4")!=std::string::npos;
+    CHECK(warned);
+    std::vector<WellSummary> wells;CHECK(ds.listWells(wells,error)&&wells.size()==1);if(wells.empty())return;
+    const auto wellId=wells.front().id;
+    const auto connection="order_"+QUuid::createUuid().toString(QUuid::WithoutBraces);
+    {
+        auto db=QSqlDatabase::addDatabase("QSQLITE",connection);db.setDatabaseName(temp.filePath("model/data.sqlite"));CHECK(db.open());
+        QSqlQuery q(db);
+        CHECK(q.exec("SELECT payload FROM well_objects WHERE well_id="+QString::number(wellId)+" AND kind='markers' AND name='地震层位标志层'"));
+        CHECK(q.next());const auto payload=jsonObject(q.value(0).toString());q.finish();
+        std::map<std::string,double> md;for(const auto& v:payload["points"].toArray()){const auto o=v.toObject();md[o["name"].toString().toStdString()]=o["depth"].toDouble();}
+        CHECK(md.size()==3);
+        CHECK(near(md["TA"],4202.5)); // 2833.28 ms 落在 4200/4205 之间：回落点 4204 不参与插值
+        CHECK(near(md["TB"],4300.0));  // 同深两点均值 2860.3 ms
+        CHECK(near(md["TC"],4301.0));
+        CHECK(payload["timeDepth"].isObject());
+        CHECK(payload["timeDepth"]["points"].toInt()==12&&payload["timeDepth"]["timeDepthId"].toInt()>0&&payload["timeDepth"]["kept"].toInt()==8);
+    }
+    QSqlDatabase::removeDatabase(connection);
+    WellPlotData plot;CHECK(ds.readWellPlotData(wellId,{},plot,error));
+    int intervalTracks=0;for(const auto& group:plot.intervals) {
+        if(group.value.trackName!="地震层位")continue;++intervalTracks;
+        CHECK(group.value.intervals.size()==2);
+        CHECK(group.value.intervals[0].intervalName=="TA-TB"&&near(group.value.intervals[0].topDepth,4202.5)&&near(group.value.intervals[0].bottomDepth,4300.0));
+        CHECK(group.value.intervals[1].intervalName=="TB-TC"&&near(group.value.intervals[1].topDepth,4300.0)&&near(group.value.intervals[1].bottomDepth,4301.0));
+    }
+    CHECK(intervalTracks==1);
+    // 矛盾与无共同点的层位对进报告：TX 在西列三个点上一个比 TB 浅、两个比 TB 深；
+    // TY 只在远处一个格点上有值，与其余层位没有共同网格点。
+    ParsedFile more;more.kind="test";more.status="parsed";
+    auto txHorizon=gridHorizon("TX",[](int il,int xl){return xl==200?(il==102?2800.0:2900.0):4000.0;},[](int,int){return true;});
+    txHorizon.timeUnit="s";for(auto& point:txHorizon.points)point.zTime/=1000.0; // 混合单位：排序前必须换成 ms
+    more.horizons.push_back(std::move(txHorizon));
+    // 同名第二层位资源与重复格点：必须合并，不得让重复记录增加排序票数。
+    more.horizons.push_back(gridHorizon("TA",[](int,int){return 5000.0;},[](int il,int xl){return il==100&&xl==200;}));
+    SeismicHorizon ty;ty.horizonName="TY";ty.coordinateSystem="EPSG:32650";ty.coordinateUnit="m";ty.timeUnit="ms";ty.timeType="TWT";ty.timeReference="fixture";
+    const auto [tx,tyy]=cellXY(300,400);ty.points.push_back({300,400,tx,tyy,100.0});more.horizons.push_back(ty);
+    CHECK(importFixture(ds,temp.filePath("more.txt"),"horizon-warning-fixture",more,error));
+    SeismicStratigraphyBuildReport second;
+    CHECK(ds.buildSeismicStratigraphicFramework(options,second,error));
+    CHECK(second.horizonCount==5);
+    CHECK((second.orderedHorizonNames==std::vector<std::string>{"TY","TA","TB","TC","TX"})); // 无共同点的 TY 只按平均时间就位
+    bool contradictory=false,disjoint=false,duplicate=false;
+    for(const auto& w:second.warnings) {
+        contradictory|=(w.find("TB")!=std::string::npos&&w.find("TX")!=std::string::npos&&w.find("上下关系相反")!=std::string::npos);
+        disjoint|=w.find("TY")!=std::string::npos&&w.find("没有共同网格点")!=std::string::npos;
+        duplicate|=w.find("TA")!=std::string::npos&&w.find("重复网格点")!=std::string::npos;
+    }
+    CHECK(contradictory);CHECK(disjoint);CHECK(duplicate);
+}
+
+// 同深均值造成的回落必须在归一化阶段剔除，不能把非严格表交给插值。
+static void normalizationDropsAveragedBacktrack()
+{
+    QTemporaryDir temp;CHECK(temp.isValid());std::string error;DataService ds;
+    CHECK(ds.createProject(temp.filePath("model").toUtf8().toStdString(),"average-backtrack",error));
+    ParsedFile parsed;parsed.kind="test";parsed.status="parsed";
+    parsed.horizons.push_back(gridHorizon("TA",[](int,int){return 150.0;},[](int,int){return true;}));
+    parsed.horizons.push_back(gridHorizon("TB",[](int,int){return 300.0;},[](int,int){return true;}));
+    parsed.wells.push_back(gridWell("WNorm",{{0,100},{1,200},{1.00005,0},{2,300}}));
+    CHECK(importFixture(ds,temp.filePath("norm.txt"),"normalization-fixture",parsed,error));
+    SeismicStratigraphyBuildReport report;CHECK(ds.buildSeismicStratigraphicFramework({},report,error));
+    CHECK(report.matchedWellCount==1&&report.tdPointsDropped==2&&report.wellsWithDroppedTdPoints==1);
+    std::vector<WellSummary> wells;CHECK(ds.listWells(wells,error)&&wells.size()==1);if(wells.empty())return;
+    WellPlotData plot;CHECK(ds.readWellPlotData(wells.front().id,{},plot,error));
+    double ta=Missing,tb=Missing;
+    for(const auto& group:plot.markers)for(const auto& marker:group.value.markers) {
+        if(marker.markerName=="TA")ta=marker.depthValue;
+        if(marker.markerName=="TB")tb=marker.depthValue;
+    }
+    // 同深组 (1,200)/(1.00005,0) 被剔除，剩下 (0,100)、(2,300)，TA 150 ms 应在 0.5 m。
+    CHECK(near(ta,0.5));CHECK(near(tb,2.0));
+}
+
+// 归一化后不足两点的井也要留下剔除诊断，而不是只增加 skippedWellCount。
+static void unusableTimeDepthStillReportsDroppedPoints()
+{
+    QTemporaryDir temp;CHECK(temp.isValid());std::string error;DataService ds;
+    CHECK(ds.createProject(temp.filePath("model").toUtf8().toStdString(),"unusable-td",error));
+    ParsedFile parsed;parsed.kind="test";parsed.status="parsed";
+    parsed.horizons.push_back(gridHorizon("TA",[](int,int){return 150.0;},[](int,int){return true;}));
+    parsed.horizons.push_back(gridHorizon("TB",[](int,int){return 300.0;},[](int,int){return true;}));
+    parsed.wells.push_back(gridWell("WBad",{{0,100},{100,50},{200,25}}));
+    CHECK(importFixture(ds,temp.filePath("bad.txt"),"unusable-td-fixture",parsed,error));
+    SeismicStratigraphyBuildReport report;CHECK(ds.buildSeismicStratigraphicFramework({},report,error));
+    CHECK(report.matchedWellCount==0&&report.skippedWellCount==1);
+    CHECK(report.tdPointsDropped==2&&report.wellsWithDroppedTdPoints==1);
+    bool warned=false;for(const auto& w:report.warnings)warned|=w.find("WBad")!=std::string::npos&&w.find("不足两个")!=std::string::npos;
+    CHECK(warned);
+}
+
+// 已确认的 negated 不能在 readTimeDepth 之后再次按多数负值自动取反。
+static void confirmedNegatedIsNotAutoDetectedAgain()
+{
+    QTemporaryDir temp;CHECK(temp.isValid());std::string error;DataService ds;
+    CHECK(ds.createProject(temp.filePath("model").toUtf8().toStdString(),"confirmed-sign",error));
+    ParsedFile parsed;parsed.kind="test";parsed.status="parsed";
+    parsed.horizons.push_back(gridHorizon("TA",[](int,int){return 25.0;},[](int,int){return true;}));
+    parsed.horizons.push_back(gridHorizon("TB",[](int,int){return 100.0;},[](int,int){return true;}));
+    auto well=gridWell("WSign",{{0,25},{100,50},{200,100}});
+    well.timeDepthRelations.front().timeSign="negated";parsed.wells.push_back(well);
+    CHECK(importFixture(ds,temp.filePath("sign.txt"),"confirmed-sign-fixture",parsed,error));
+    SeismicStratigraphyBuildReport report;CHECK(ds.buildSeismicStratigraphicFramework({},report,error));
+    // readTimeDepth 交付 {-25,-50,-100}；再次自动取反会错误地把井匹配上。
+    CHECK(report.matchedWellCount==0&&report.skippedWellCount==1);
+}
+
+// 同名资源的单位各自独立：ms 的 TA 与 s 的同名 TA 不能套同一个单位因子。
+static void sameNameMixedUnitsUsePerResourceConversion()
+{
+    QTemporaryDir temp;CHECK(temp.isValid());std::string error;DataService ds;
+    CHECK(ds.createProject(temp.filePath("model").toUtf8().toStdString(),"mixed-horizon-units",error));
+    ParsedFile parsed;parsed.kind="test";parsed.status="parsed";
+    parsed.horizons.push_back(gridHorizon("TA",[](int,int){return 1000.0;},[](int,int){return true;}));
+    auto seconds=gridHorizon("TA",[](int,int){return 4.0;},[](int,int){return true;});seconds.timeUnit="s";
+    parsed.horizons.push_back(std::move(seconds));
+    parsed.horizons.push_back(gridHorizon("TB",[](int,int){return 2000.0;},[](int,int){return true;}));
+    CHECK(importFixture(ds,temp.filePath("units.txt"),"mixed-units-fixture",parsed,error));
+    SeismicStratigraphyBuildReport report;CHECK(ds.buildSeismicStratigraphicFramework({},report,error));
+    // TA 的两份资源正确换算后均值为 2500 ms，深于 TB=2000 ms；套主资源 ms 会得到 1002 ms。
+    CHECK((report.orderedHorizonNames==std::vector<std::string>{"TB","TA"}));
+}
+
+// 显式优选失效时不得回退到另一张时深表。
+static void preferredTimeDepthDoesNotFallBack()
+{
+    QTemporaryDir temp;CHECK(temp.isValid());std::string error;DataService ds;
+    CHECK(ds.createProject(temp.filePath("model").toUtf8().toStdString(),"preferred-td",error));
+    ParsedFile parsed;parsed.kind="test";parsed.status="parsed";
+    parsed.horizons.push_back(gridHorizon("TA",[](int,int){return 1000.0;},[](int,int){return true;}));
+    parsed.horizons.push_back(gridHorizon("TB",[](int,int){return 1100.0;},[](int,int){return true;}));
+    auto well=gridWell("W1",{{0,0},{2000,2000}});
+    TimeDepthTable other=well.timeDepthRelations.front();other.relationName="other";
+    other.depthTimePairs={{0,0},{1000,1000},{2000,4000}};well.timeDepthRelations.push_back(other);
+    parsed.wells.push_back(well);
+    CHECK(importFixture(ds,temp.filePath("preferred.txt"),"preferred-fixture",parsed,error));
+    std::vector<WellSummary> wells;CHECK(ds.listWells(wells,error)&&wells.size()==1);if(wells.empty())return;
+    const auto wellId=wells.front().id;std::vector<DataEntry> tables;CHECK(ds.listData("time_depth",wellId,tables,error)&&tables.size()==2);
+    const auto preferred=std::find_if(tables.begin(),tables.end(),[](const auto& e){return e.name=="W1_td";});
+    CHECK(preferred!=tables.end());if(preferred==tables.end())return;
+    CHECK(ds.saveCorrelationTimeDepthPreferences({{wellId,preferred->id,"{\"source\":\"test\"}"}},error));
+    SeismicStratigraphyBuildOptions options;options.refreshMaterializedTracks=true;SeismicStratigraphyBuildReport first;
+    CHECK(ds.buildSeismicStratigraphicFramework(options,first,error));CHECK(first.matchedWellCount==1);
+    WellPlotData plot;CHECK(ds.readWellPlotData(wellId,{},plot,error));
+    bool correct=false;for(const auto& group:plot.markers)for(const auto& marker:group.value.markers)
+        correct|=marker.markerName=="TA"&&near(marker.depthValue,1000.0);
+    CHECK(correct); // 点数更多的 other 若顶替会得 500 m
+    // 优选存储损坏必须让构建失败，不能静默退回“有效点最多”的另一张表。
+    const auto preferenceConnection="preferred_"+QUuid::createUuid().toString(QUuid::WithoutBraces);
+    {
+        auto db=QSqlDatabase::addDatabase("QSQLITE",preferenceConnection);db.setDatabaseName(temp.filePath("model/data.sqlite"));CHECK(db.open());
+        QSqlQuery q(db);CHECK(q.exec("SELECT value FROM ds_meta WHERE key='correlation_time_depth_preferences_v1'"));CHECK(q.next());
+        const auto stored=q.value(0);q.finish();
+        CHECK(q.exec("UPDATE ds_meta SET value='{}' WHERE key='correlation_time_depth_preferences_v1'"));
+        SeismicStratigraphyBuildReport malformed;
+        CHECK(!ds.buildSeismicStratigraphicFramework(options,malformed,error));
+        CHECK(error.find("时深优选")!=std::string::npos);
+        QSqlQuery restore(db);restore.prepare("UPDATE ds_meta SET value=? WHERE key='correlation_time_depth_preferences_v1'");
+        restore.addBindValue(stored);CHECK(restore.exec());restore.finish();
+    }
+    QSqlDatabase::removeDatabase(preferenceConnection);
+    CHECK(ds.deleteData("time_depth",preferred->id,error));
+    SeismicStratigraphyBuildReport second;CHECK(ds.buildSeismicStratigraphicFramework(options,second,error));
+    CHECK(second.matchedWellCount==0&&second.skippedWellCount==1);
+    std::vector<DataEntry> markers;CHECK(ds.listData("markers",wellId,markers,error));CHECK(markers.empty());
+}
+
+// refreshMaterializedTracks：同井同方案上一版生成道未被修改时原地刷新（道与标志层
+// 对象 id 不变，sheet 指向新修订），不再随每次重建积累重复道；被修改过的旧道保留
+// 并进报告；默认（false）仍是既有的"旧修订物化道一律保留"。
+static void refreshKeepsUnmodifiedGeneratedIds()
+{
+    QTemporaryDir temp;CHECK(temp.isValid());std::string error;DataService ds;
+    CHECK(ds.createProject(temp.filePath("model").toUtf8().toStdString(),"refresh",error));
+    ParsedFile parsed;parsed.kind="test";parsed.status="parsed";
+    parsed.horizons.push_back(gridHorizon("TA",[](int,int){return 1000.0;},[](int,int){return true;}));
+    parsed.horizons.push_back(gridHorizon("TB",[](int,int){return 1100.0;},[](int,int){return true;}));
+    parsed.wells.push_back(gridWell("W1",{{0,0},{2000,2000}})); // 1 m/ms → TA 1000 m、TB 1100 m
+    CHECK(importFixture(ds,temp.filePath("grid.txt"),"refresh-fixture",parsed,error));
+    std::vector<WellSummary> wells;CHECK(ds.listWells(wells,error)&&wells.size()==1);if(wells.empty())return;
+    const auto wellId=wells.front().id;
+    const auto connection="refresh_"+QUuid::createUuid().toString(QUuid::WithoutBraces);
+    {
+    auto db=QSqlDatabase::addDatabase("QSQLITE",connection);db.setDatabaseName(temp.filePath("model/data.sqlite"));CHECK(db.open());
+    const auto exec=[&](const QString& sql){QSqlQuery q(db);return q.exec(sql);};
+    const auto scalar=[&](const QString& sql)->QVariant{QSqlQuery q(db);CHECK(q.exec(sql));return q.next()?q.value(0):QVariant();};
+    const auto generatedTracks=[&]{std::vector<std::pair<long long,QString>> out;QSqlQuery q(db);
+        CHECK(q.exec("SELECT id,name FROM tracks WHERE well_id="+QString::number(wellId)+" AND source_id IS NULL ORDER BY id"));
+        while(q.next())out.emplace_back(q.value(0).toLongLong(),q.value(1).toString());return out;};
+    const auto markerIds=[&]{std::vector<long long> out;QSqlQuery q(db);
+        CHECK(q.exec("SELECT id FROM well_objects WHERE well_id="+QString::number(wellId)+" AND kind='markers' AND name='地震层位标志层' ORDER BY id"));
+        while(q.next())out.push_back(q.value(0).toLongLong());return out;};
+    const auto revisionOf=[&](long long id){return scalar("SELECT revision FROM object_revisions WHERE kind='intervals' AND object_id="+QString::number(id)).toLongLong();};
+    const auto sheetOf=[&](long long id){return jsonObject(scalar("SELECT sheet FROM tracks WHERE id="+QString::number(id)).toString());};
+    SeismicStratigraphyBuildOptions options;options.schemeId="S";SeismicStratigraphyBuildReport first;
+    CHECK(ds.buildSeismicStratigraphicFramework(options,first,error));
+    const auto tracks=generatedTracks();CHECK(tracks.size()==2);CHECK(tracks[0].second=="地震层位"&&tracks[1].second=="地震小层");
+    const auto markers=markerIds();CHECK(markers.size()==1);
+    const auto markerRevision=[&]{return jsonObject(scalar("SELECT payload FROM well_objects WHERE id="+QString::number(markers.front())).toString()).value("generated").toObject().value("schemeRevision").toString();};
+    const auto horizonTrack=tracks[0].first,subTrack=tracks[1].first;
+    CHECK(sheetOf(horizonTrack).value("schemeRevision").toString().toStdString()==first.revision.value);
+
+    options.refreshMaterializedTracks=true;SeismicStratigraphyBuildReport second;
+    CHECK(ds.buildSeismicStratigraphicFramework(options,second,error));
+    CHECK(second.revision!=first.revision);CHECK(second.refreshedTrackCount==2);
+    CHECK(generatedTracks()==tracks);CHECK(markerIds()==markers);          // id 不变、不积累
+    const auto horizonSheet=sheetOf(horizonTrack),subSheet=sheetOf(subTrack);
+    CHECK(horizonSheet.value("schemeRevision").toString().toStdString()==second.revision.value);
+    CHECK(subSheet.value("schemeRevision").toString().toStdString()==second.revision.value);
+    // 物化后的修订计数与行数写进 sheet：之后任何改动都会让二者对不上。
+    CHECK(horizonSheet.value("intervalCount").toInt()==1&&horizonSheet.value("materializedRevision").toInt()==int(revisionOf(horizonTrack)));
+    CHECK(subSheet.value("intervalCount").toInt()==4&&subSheet.value("materializedRevision").toInt()==int(revisionOf(subTrack)));
+
+    // 原地刷新在写 sheet 时失败：删除/重建行与 sheet 更新必须整体回滚，不能留半套新修订。
+    {
+        QSqlQuery fault(db);
+        CHECK(fault.exec("CREATE TRIGGER reject_framework_refresh BEFORE UPDATE OF sheet ON tracks WHEN OLD.id="+QString::number(horizonTrack)+" BEGIN SELECT RAISE(ABORT,'injected refresh failure'); END"));
+        SeismicStratigraphyBuildReport failed;
+        CHECK(!ds.buildSeismicStratigraphicFramework(options,failed,error));CHECK(failed.schemeId.empty()&&failed.revision.empty());
+        CHECK(sheetOf(horizonTrack).value("schemeRevision").toString().toStdString()==second.revision.value);
+        CHECK(sheetOf(subTrack).value("schemeRevision").toString().toStdString()==second.revision.value);
+        CHECK(generatedTracks()==tracks);CHECK(markerIds()==markers);
+        CHECK(scalar("SELECT COUNT(*) FROM intervals WHERE track_id="+QString::number(horizonTrack)).toInt()==1);
+        CHECK(fault.exec("DROP TRIGGER reject_framework_refresh"));fault.finish();
+    }
+
+    // 用户改过的生成道不动：直接改一行（修订计数 +1）后重建，旧道原样保留并进报告。
+    CHECK(exec("UPDATE intervals SET top=top+0.5 WHERE track_id="+QString::number(subTrack)));
+    const auto editedTop=scalar("SELECT top FROM intervals WHERE track_id="+QString::number(subTrack)+" ORDER BY ordinal LIMIT 1").toDouble();
+    SeismicStratigraphyBuildReport third;
+    CHECK(ds.buildSeismicStratigraphicFramework(options,third,error));
+    CHECK(generatedTracks()==tracks);CHECK(markerIds()==markers);
+    CHECK(sheetOf(horizonTrack).value("schemeRevision").toString().toStdString()==second.revision.value);
+    CHECK(sheetOf(subTrack).value("schemeRevision").toString().toStdString()==second.revision.value);
+    CHECK(markerRevision().toStdString()==second.revision.value);
+    CHECK(scalar("SELECT top FROM intervals WHERE track_id="+QString::number(subTrack)+" ORDER BY ordinal LIMIT 1").toDouble()==editedTop);
+    CHECK(third.refreshedTrackCount==0);
+    bool kept=false;for(const auto& w:third.warnings)kept|=w.find("已被修改")!=std::string::npos;CHECK(kept);
+
+    // 默认选项仍是既有口径：旧修订生成道一律保留（会积累）。
+    options.refreshMaterializedTracks=false;SeismicStratigraphyBuildReport fourth;
+    CHECK(ds.buildSeismicStratigraphicFramework(options,fourth,error));
+    CHECK(generatedTracks().size()==4);CHECK(markerIds().size()==2);
+
+    // 井不再能关联层位（时深表删除）：未修改的生成道移除，改过的道与标志层保留。
+    std::vector<DataEntry> tables;CHECK(ds.listData("time_depth",wellId,tables,error)&&tables.size()==1);
+    CHECK(ds.deleteData("time_depth",tables.front().id,error));
+    options.refreshMaterializedTracks=true;SeismicStratigraphyBuildReport fifth;
+    CHECK(ds.buildSeismicStratigraphicFramework(options,fifth,error));
+    const auto remaining=generatedTracks();CHECK(remaining.size()==1&&remaining.front().first==subTrack);CHECK(markerIds().size()==1);
+    kept=false;for(const auto& w:fifth.warnings)kept|=w.find("地震小层")!=std::string::npos;CHECK(kept);
+    // 外部先删掉生成道、只剩标志层时，后续刷新也必须清掉孤儿标志层。
+    CHECK(exec("DELETE FROM tracks WHERE well_id="+QString::number(wellId)+" AND source_id IS NULL"));
+    SeismicStratigraphyBuildReport sixth;
+    CHECK(ds.buildSeismicStratigraphicFramework(options,sixth,error));
+    CHECK(markerIds().empty());
+    }
+    QSqlDatabase::removeDatabase(connection);
+}
+
+// 时深表内部时间回落进复核问题（解析器此前只看 MD 是否递增）。
+static void timeDepthBacktracksBecomeReviewIssues()
+{
+    QTemporaryDir temp;CHECK(temp.isValid());std::string error;DataService ds;
+    CHECK(ds.createProject(temp.filePath("model").toUtf8().toStdString(),"td-issues",error));
+    const auto write=[&](const QString& name,const QByteArray& rows){QFile f(temp.filePath(name));CHECK(f.open(QIODevice::WriteOnly));CHECK(f.write(rows)==rows.size());f.close();return temp.filePath(name);};
+    const QByteArray header="# Petrel checkshots format\n# Unit in depth: m\nVERSION 1\nBEGIN HEADER\nX\nY\nZ\nTWT picked\nMD\nWell\nEND HEADER\n";
+    ImportReport report;
+    // A：深度递增但 260 m 处时间回落（−80 晚于 210 m 的 −100）；B：单调。
+    CHECK(ds.importFile(write("mixed",header+"1 2 -110 -50 110 A\n1 2 -160 -70 160 A\n1 2 -210 -100 210 A\n1 2 -260 -80 260 A\n"
+        "1 2 -110 -50 110 B\n1 2 -210 -100 210 B\n").toUtf8().toStdString(),{},report,error));
+    std::vector<IssueEntry> issues;CHECK(ds.listIssues(false,issues,error));
+    int backtracks=0;for(const auto& i:issues)if(i.code=="TIME_DEPTH_ORDER_REVIEW"&&i.message.find("时间随深度回落")!=std::string::npos)++backtracks;
+    CHECK(backtracks==1);
+    bool counted=false;for(const auto& i:issues)if(i.code=="TIME_DEPTH_ORDER_REVIEW"&&i.message.find("时间随深度回落")!=std::string::npos&&i.message.find("1 处")!=std::string::npos)counted=true;
+    CHECK(counted);
+    CHECK(ds.importFile(write("clean",header+"1 2 -110 -50 110 C\n1 2 -210 -100 210 C\n1 2 -310 -150 310 C\n").toUtf8().toStdString(),{},report,error));
+    issues.clear();CHECK(ds.listIssues(false,issues,error));
+    int after=0;for(const auto& i:issues)if(i.code=="TIME_DEPTH_ORDER_REVIEW"&&i.message.find("时间随深度回落")!=std::string::npos)++after;
+    CHECK(after==1); // 单调表不产生该问题
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -729,6 +1072,14 @@ int main(int argc, char** argv)
     consumerScopedInvalidation();
     seismicStratigraphyAndQueryApis();
     strictSelectionAndBudgets();
+    horizonOrderAndTimeDepthTransparency();
+    normalizationDropsAveragedBacktrack();
+    unusableTimeDepthStillReportsDroppedPoints();
+    preferredTimeDepthDoesNotFallBack();
+    sameNameMixedUnitsUsePerResourceConversion();
+    confirmedNegatedIsNotAutoDetectedAgain();
+    refreshKeepsUnmodifiedGeneratedIds();
+    timeDepthBacktracksBecomeReviewIssues();
     if (failures) { std::cerr << failures << " failures\n"; return 1; }
     std::cout << "stratigraphic_framework_tests passed\n";
     return 0;

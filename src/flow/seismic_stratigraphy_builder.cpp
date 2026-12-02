@@ -27,8 +27,24 @@ struct HorizonGroup {
     std::string name;
     std::string timeUnit;
     double meanTimeMs = Missing;
-    long long pointCount = 0;
-    std::vector<SeismicHorizonPoint> localPoints; // 井包围盒附近的层位点缓存
+    long long pointCount = 0;             // 全部同名资源的点数，用于均值与抽样判定
+    long long primaryPointCount = 0;      // 主资源（仅作资源身份）的点数
+    std::map<long long, std::string> timeUnitById; // 同名各资源独立的时间单位
+    std::vector<SeismicHorizonPoint> localPoints; // 井包围盒附近的层位点缓存（zTime 已统一为 ms）
+    // 层序排序用的共同网格点抽样（按 inline/crossline 有序），见 orderHorizonsByColocatedDepth。
+    struct GridSample { long long inlineNo, crosslineNo; double timeMs; };
+    std::vector<GridSample> gridSamples;
+    std::size_t duplicateGridCells = 0;
+    long long inlineMin = 0, inlineMax = -1, crosslineMin = 0, crosslineMax = -1; // 本层位点的测线编号范围
+};
+
+// 时深表归一化的透明记录：原始点数、保留点数与所用表，随报告和物化道一并留痕。
+struct TdNormalization {
+    long long timeDepthId = 0;
+    std::size_t points = 0;
+    std::size_t kept = 0;
+    bool repeatedTime = false; // 时间持平：严格反演不可建，不能靠剔除来伪造单调表
+    std::size_t dropped() const { return points - kept; }
 };
 
 struct NormalizedTdPoint {
@@ -46,6 +62,7 @@ struct WellTdCurve {
     std::vector<NormalizedTdPoint> points; // 按 md 严格递增排序
     DepthInfo depthInfo;
     std::string timeReference;
+    TdNormalization normalization;
 };
 
 bool isFinite(double v) { return std::isfinite(v); }
@@ -138,7 +155,8 @@ double sampleHorizonTwtAtXY(const HorizonGroup& h, double x, double y, double ra
         return anyXY ? Missing : h.meanTimeMs;
     }
     const double r2Max = radiusMeters * radiusMeters;
-    const double timeFactor = (h.timeUnit == "s" || h.timeUnit == "S") ? 1000.0 : 1.0;
+    // localPoints 已在加载时按各资源单位换算到 ms；这里不能再用主资源单位二次换算。
+    const double timeFactor = 1.0;
 
     // 收集半径内最近的若干个点（最多取前 8 个最近邻做 IDW）
     struct NearPt { double d2; double twt; };
@@ -270,7 +288,8 @@ bool extractWellTdCurve(const DataService& ds, const ProjectStore& st, long long
     QSqlQuery qTd;
     QString candidateSql="SELECT id FROM well_objects WHERE well_id=? AND kind='time_depth'";
     QVariantList candidateArgs{wellId};
-    if(strictSemantics && preferredTdId) {candidateSql+=" AND id=?";candidateArgs.push_back(preferredTdId);}
+    // 显式优选是权威选择：不能因它点数少、失效或不可解析而退回另一张表。
+    if(preferredTdId) {candidateSql+=" AND id=?";candidateArgs.push_back(preferredTdId);}
     candidateSql+=" ORDER BY id";
     if(strictSemantics)candidateSql+=" LIMIT 2";
     if (!st.exec(candidateSql,candidateArgs, err, &qTd))
@@ -279,7 +298,7 @@ bool extractWellTdCurve(const DataService& ds, const ProjectStore& st, long long
     while (qTd.next()) candidateIds.push_back(qTd.value(0).toLongLong());
 
     // 若该井名下暂无已归井时深表，检查未归井时深表是否按井名匹配
-    if (!strictSemantics && candidateIds.empty() && !wellName.empty()) {
+    if (!strictSemantics && !preferredTdId && candidateIds.empty() && !wellName.empty()) {
         QSqlQuery qUnassigned;
         if (st.exec("SELECT id, name FROM well_objects WHERE (well_id IS NULL OR well_id<=0) AND kind='time_depth' ORDER BY id",
                     {}, err, &qUnassigned)) {
@@ -296,6 +315,7 @@ bool extractWellTdCurve(const DataService& ds, const ProjectStore& st, long long
 
     // 优先使用首选时深表，否则选择有效点最多的时深表
     TimeDepthTable bestTable;
+    long long bestTableId = 0;
     size_t bestValidCount = 0;
     for (long long tdId : candidateIds) {
         if(strictSemantics && preferredTdId && tdId!=preferredTdId)continue;
@@ -307,19 +327,23 @@ bool extractWellTdCurve(const DataService& ds, const ProjectStore& st, long long
             (t.timeUnit!="ms" && t.timeUnit!="s") || (t.timeType!="TWT" && t.timeType!="OWT") ||
             q(t.timeReference).trimmed().isEmpty() || (!t.timeSign.empty() && t.timeSign!="negated")))continue;
         size_t validCount = 0;
-        for (const auto& p : t.depthTimePairs) {
+        for (const auto &p : t.depthTimePairs) {
             if (isFinite(p.depthValue) && isFinite(p.timeValue)) ++validCount;
         }
         if (tdId == preferredTdId && validCount >= 2) {
             bestTable = std::move(t);
+            bestTableId = tdId;
             bestValidCount = validCount;
             break;
         }
         if (validCount > bestValidCount) {
             bestValidCount = validCount;
             bestTable = std::move(t);
+            bestTableId = tdId;
         }
     }
+    out.normalization.timeDepthId = bestTableId;
+    out.normalization.points = bestValidCount;
     if (bestValidCount < 2) return false;
     out.depthInfo=bestTable.depthInfo;out.depthInfo.depthUnit="m";out.timeReference=bestTable.timeReference;
 
@@ -336,7 +360,8 @@ bool extractWellTdCurve(const DataService& ds, const ProjectStore& st, long long
     double timeScale = 1.0;
     if (bestTable.timeUnit == "s" || bestTable.timeUnit == "S" || (!strictSemantics && bestTable.timeUnit.empty() && maxAbsTime > 0.0 && maxAbsTime <= 15.0))
         timeScale = 1000.0;
-    const bool negateTime = autoDetectSign && (negCount > posCount);
+    // readTimeDepth 已按确认的 negated 口径交付标准域时间，不能再次按多数负值自动取反。
+    const bool negateTime = autoDetectSign && bestTable.timeSign != "negated" && (negCount > posCount);
     const double owtFactor = (bestTable.timeType == "OWT" || bestTable.timeType == "owt") ? 2.0 : 1.0;
 
     std::vector<NormalizedTdPoint> rawPts;
@@ -348,28 +373,28 @@ bool extractWellTdCurve(const DataService& ds, const ProjectStore& st, long long
     }
     if (rawPts.size() < 2) return false;
 
-    std::sort(rawPts.begin(), rawPts.end(),
-              [](const NormalizedTdPoint& a, const NormalizedTdPoint& b) { return a.md < b.md; });
+    std::stable_sort(rawPts.begin(), rawPts.end(),
+                     [](const NormalizedTdPoint& a, const NormalizedTdPoint& b) { return a.md < b.md; });
 
-    // 过滤重复深度与非单调噪声点，保证 (md, twtMs) 严格递增
+    // 先合并同深点，再过滤非单调噪声点：均值可能把原本可接受的时间拉回前一个
+    // 深度的时间之前，不能把这样的结果交给按时间二分的插值。
+    std::vector<NormalizedTdPoint> averaged;
+    averaged.reserve(rawPts.size());
     for (const auto& pt : rawPts) {
-        if (out.points.empty()) {
-            out.points.push_back(pt);
-            continue;
-        }
-        auto& prev = out.points.back();
-        if (std::abs(pt.md - prev.md) <= 1e-4) {
+        if (!averaged.empty() && std::abs(pt.md - averaged.back().md) <= 1e-4) {
+            auto& prev = averaged.back();
             prev.twtMs = 0.5 * (prev.twtMs + pt.twtMs);
             if (!isFinite(prev.x) && isFinite(pt.x)) { prev.x = pt.x; prev.y = pt.y; }
             continue;
         }
-        if (pt.twtMs > prev.twtMs + 1e-5) {
-            out.points.push_back(pt);
-        }
+        averaged.push_back(pt);
     }
+    for (const auto& pt : averaged)
+        if (out.points.empty() || pt.twtMs > out.points.back().twtMs + 1e-5)
+            out.points.push_back(pt);
     // 若井口无坐标但时深表首点含 XY，则补充为井参考 XY
     if ((!isFinite(out.wellheadX) || !isFinite(out.wellheadY)) && !out.points.empty()) {
-        for (const auto& pt : out.points) {
+        for (const auto &pt : out.points) {
             if (isFinite(pt.x) && isFinite(pt.y)) {
                 out.wellheadX = pt.x;
                 out.wellheadY = pt.y;
@@ -377,7 +402,173 @@ bool extractWellTdCurve(const DataService& ds, const ProjectStore& st, long long
             }
         }
     }
-    return out.points.size() >= 2;
+    // 域外点（基准面以上）与时间回落点在此被剔除；数量进 normalization，调用方负责告知用户。
+    // 但时间持平不能靠剔除伪造一个可逆校准：与主仓严格装配口径一致，重复时间的井拒用。
+    for (std::size_t i = 1; i < out.points.size(); ++i)
+        if (std::abs(out.points[i].twtMs - out.points[i - 1].twtMs) <= 1e-5)
+            out.normalization.repeatedTime = true;
+    out.normalization.kept = out.points.size();
+    return !out.normalization.repeatedTime && out.points.size() >= 2;
+}
+
+constexpr long long kOrderSampleCells = 20000;
+
+// 层位先后（顶→底）由共同网格点上的深浅决定：逐对比较同一 inline/crossline 格点上的
+// |TWT|，多数更深者排后。此前的"按平均时间排序"会被覆盖范围带偏——只在隆起区有值
+// 的 Tg 平均时间小于 T83–T85，被排到它们之上。平均时间只在无约束节点之间就位时
+// 使用；没有共同格点或深浅持平的层位对、少数方向占比 ≥10% 的矛盾层位对都写入
+// warnings，不静默。
+// 抽样：按 (inline, crossline) 的整数散列取模取格点，整个测网约保留 kOrderSampleCells
+// 个格点；各层位在同一批格点上抽样，"共同格点"因此可比。小测网全取。
+bool orderHorizonsByColocatedDepth(ProjectStore& st, std::vector<HorizonGroup>& horizons,
+                                   std::vector<std::string>& warnings, std::string& error)
+{
+    if (horizons.size() < 2) return true;
+    long long inlineMin = std::numeric_limits<long long>::max(), inlineMax = std::numeric_limits<long long>::min();
+    long long crosslineMin = inlineMin, crosslineMax = inlineMax;
+    bool anyLine = false;
+    for (const auto& h : horizons) {
+        if (h.inlineMax < h.inlineMin || h.crosslineMax < h.crosslineMin) continue;
+        anyLine = true;
+        inlineMin = std::min(inlineMin, h.inlineMin); inlineMax = std::max(inlineMax, h.inlineMax);
+        crosslineMin = std::min(crosslineMin, h.crosslineMin); crosslineMax = std::max(crosslineMax, h.crosslineMax);
+    }
+    if (!anyLine) return true; // 层位点没有测线编号：无从比较，保留平均时间序
+
+    const long double cells = static_cast<long double>(inlineMax - inlineMin + 1) * static_cast<long double>(crosslineMax - crosslineMin + 1);
+    long long totalPoints = 0;
+    for (const auto& h : horizons) totalPoints += h.pointCount;
+    long long stride = 1;
+    if (totalPoints > kOrderSampleCells)
+        stride = static_cast<long long>(std::ceil(cells / static_cast<long double>(kOrderSampleCells)));
+    stride = std::max<long long>(1, std::min<long long>(stride, 1000000));
+    const bool sampled = stride > 1;
+    // 过滤只用索引列（horizon_line 覆盖 horizon_id/inline_no/crossline_no），z 仅对抽样行回表；
+    // 把 z IS NOT NULL 写进 WHERE 会让每个点都回表。
+    const QString sampleSql = QStringLiteral(
+        "SELECT inline_no, crossline_no, ABS(z) FROM horizon_points WHERE horizon_id=? "
+        "AND inline_no IS NOT NULL AND crossline_no IS NOT NULL "
+        "AND ((inline_no*2654435761 + crossline_no*40503) % ?)=0 ORDER BY inline_no, crossline_no");
+    for (auto& h : horizons) {
+        for (long long hid : h.allIds) {
+            QSqlQuery qSamples;
+            if (!st.exec(sampleSql, {hid, stride}, error, &qSamples)) return false;
+            const auto unitIt = h.timeUnitById.find(hid);
+            const std::string& unit = unitIt == h.timeUnitById.end() ? h.timeUnit : unitIt->second;
+            const double timeFactor = (unit == "s" || unit == "S") ? 1000.0 : 1.0;
+            while (qSamples.next()) {
+                if (qSamples.value(2).isNull()) continue;
+                HorizonGroup::GridSample sample;
+                sample.inlineNo = qSamples.value(0).toLongLong();
+                sample.crosslineNo = qSamples.value(1).toLongLong();
+                sample.timeMs = qSamples.value(2).toDouble() * timeFactor;
+                if (isFinite(sample.timeMs)) h.gridSamples.push_back(sample);
+            }
+        }
+        std::sort(h.gridSamples.begin(), h.gridSamples.end(), [](const auto& a, const auto& b) {
+            return a.inlineNo != b.inlineNo ? a.inlineNo < b.inlineNo : a.crosslineNo < b.crosslineNo;
+        });
+        // 同一层位可能有多个资源 ID，或同一资源内重复记录同一格点。每格只保留一个
+        // 均值，避免 merge 时任意首值配对、common 计数被重复记录放大。
+        std::vector<HorizonGroup::GridSample> merged;
+        merged.reserve(h.gridSamples.size());
+        for (std::size_t first = 0; first < h.gridSamples.size();) {
+            std::size_t last = first + 1;
+            double sum = h.gridSamples[first].timeMs;
+            while (last < h.gridSamples.size() &&
+                   h.gridSamples[last].inlineNo == h.gridSamples[first].inlineNo &&
+                   h.gridSamples[last].crosslineNo == h.gridSamples[first].crosslineNo) {
+                sum += h.gridSamples[last].timeMs;
+                ++last;
+            }
+            if (last - first > 1) ++h.duplicateGridCells;
+            auto cell = h.gridSamples[first];
+            cell.timeMs = sum / static_cast<double>(last - first);
+            merged.push_back(cell);
+            first = last;
+        }
+        h.gridSamples = std::move(merged);
+        if (h.duplicateGridCells)
+            warnings.push_back("层位 " + h.name + " 有 " + std::to_string(h.duplicateGridCells) +
+                               " 个重复网格点，已按均值合并后参与排序");
+    }
+
+    const std::size_t n = horizons.size();
+    struct PairStat { std::size_t common = 0, above = 0, below = 0; };
+    std::vector<PairStat> pairs(n * n);
+    for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t j = i + 1; j < n; ++j) {
+            const auto& a = horizons[i].gridSamples;
+            const auto& b = horizons[j].gridSamples;
+            PairStat& stat = pairs[i * n + j];
+            std::size_t ia = 0, ib = 0;
+            while (ia < a.size() && ib < b.size()) {
+                if (a[ia].inlineNo != b[ib].inlineNo ? a[ia].inlineNo < b[ib].inlineNo : a[ia].crosslineNo < b[ib].crosslineNo) { ++ia; continue; }
+                if (a[ia].inlineNo != b[ib].inlineNo ? b[ib].inlineNo < a[ia].inlineNo : b[ib].crosslineNo < a[ia].crosslineNo) { ++ib; continue; }
+                ++stat.common;
+                if (a[ia].timeMs < b[ib].timeMs) ++stat.above; else if (a[ia].timeMs > b[ib].timeMs) ++stat.below;
+                ++ia; ++ib;
+            }
+        }
+    }
+
+    // 告警按原始下标配对，须在重排之前生成。
+    for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t j = i + 1; j < n; ++j) {
+            const PairStat& stat = pairs[i * n + j];
+            if (stat.common == 0) {
+                warnings.push_back("层位 " + horizons[i].name + " 与 " + horizons[j].name + " 没有共同网格点，先后按平均时间确定");
+            } else if (stat.above == stat.below) {
+                warnings.push_back("层位 " + horizons[i].name + " 与 " + horizons[j].name + " 在共同网格点上深浅关系持平，先后按平均时间确定");
+            } else {
+                const std::size_t minority = std::min(stat.above, stat.below);
+                if (minority * 10 >= stat.common)
+                    warnings.push_back("层位 " + horizons[i].name + " 与 " + horizons[j].name + " 在 " + std::to_string(stat.common) +
+                                       " 个共同网格点上有 " + std::to_string(minority) + " 个上下关系相反，请核对拾取");
+            }
+        }
+    }
+
+    // 多数方向定边后做拓扑排序；可发射节点之间取平均时间最小者（再按名），无共同格点
+    // 的层位因此落在与其平均时间相当的位置。数据自相矛盾成环时，释放剩余节点中平均
+    // 时间最小者（该层位对已在 warnings 中）。
+    std::vector<std::vector<std::size_t>> successors(n);
+    std::vector<std::size_t> indegree(n, 0);
+    for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t j = i + 1; j < n; ++j) {
+            const PairStat& stat = pairs[i * n + j];
+            if (stat.common == 0 || stat.above == stat.below) continue;
+            // 抽样只为大测网控制成本。样本很少时一票反向就会造出错误拓扑边；
+            // 共同格点不足则退回平均时间就位，并在上方保留可核对的警告。
+            if (sampled && stat.common < 8) continue;
+            const std::size_t upper = stat.above > stat.below ? i : j;
+            const std::size_t lower = upper == i ? j : i;
+            successors[upper].push_back(lower);
+            ++indegree[lower];
+        }
+    }
+    const auto shallower = [&horizons](std::size_t a, std::size_t b) {
+        const double ma = isFinite(horizons[a].meanTimeMs) ? horizons[a].meanTimeMs : std::numeric_limits<double>::infinity();
+        const double mb = isFinite(horizons[b].meanTimeMs) ? horizons[b].meanTimeMs : std::numeric_limits<double>::infinity();
+        return ma != mb ? ma < mb : horizons[a].name < horizons[b].name;
+    };
+    std::vector<bool> emitted(n, false);
+    std::vector<HorizonGroup> ordered;
+    ordered.reserve(n);
+    for (std::size_t step = 0; step < n; ++step) {
+        std::size_t pick = n;
+        for (std::size_t k = 0; k < n; ++k) {
+            if (emitted[k]) continue;
+            if (pick == n) { pick = k; continue; }
+            const bool kFree = indegree[k] == 0, pickFree = indegree[pick] == 0;
+            if ((kFree && !pickFree) || (kFree == pickFree && shallower(k, pick))) pick = k;
+        }
+        emitted[pick] = true;
+        ordered.push_back(std::move(horizons[pick]));
+        for (std::size_t s : successors[pick]) if (indegree[s] > 0) --indegree[s];
+    }
+    horizons = std::move(ordered);
+    return true;
 }
 
 } // namespace
@@ -404,11 +595,12 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
     };
     if (isCancelled()) return false;
 
-    // 1. 读取工区全部地震层位并按平均双程时（浅→深）排序
+    // 1. 读取工区全部地震层位；平均双程时只作排序兜底，层序由共同网格点上的深浅决定（见下方第 1b 步）
     QSqlQuery qHor;
     if (!st.exec("SELECT h.id, h.name, h.time_unit, "
                  "AVG(CASE WHEN p.z IS NOT NULL THEN ABS(p.z) END), "
-                 "COUNT(p.id) "
+                 "COUNT(p.id), "
+                 "MIN(p.inline_no), MAX(p.inline_no), MIN(p.crossline_no), MAX(p.crossline_no) "
                  "FROM horizons h LEFT JOIN horizon_points p ON p.horizon_id = h.id "
                  "GROUP BY h.id ORDER BY h.id",
                  {}, error, &qHor))
@@ -428,11 +620,23 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
         auto& grp = byName[hname];
         grp.name = hname;
         grp.allIds.push_back(hid);
-        if (cnt > grp.pointCount) {
+        grp.timeUnitById[hid] = tunit;
+        const double previousMean = grp.pointCount > 0 ? grp.meanTimeMs : 0.0;
+        grp.meanTimeMs = (previousMean * grp.pointCount + meanMs * cnt) / static_cast<double>(grp.pointCount + cnt);
+        grp.pointCount += cnt;
+        if (cnt > grp.primaryPointCount) {
             grp.primaryId = hid;
             grp.timeUnit = tunit;
-            grp.meanTimeMs = meanMs;
-            grp.pointCount = cnt;
+            grp.primaryPointCount = cnt;
+        }
+        if (!qHor.value(5).isNull() && !qHor.value(6).isNull() && !qHor.value(7).isNull() && !qHor.value(8).isNull()) {
+            const long long ilMin = qHor.value(5).toLongLong(), ilMax = qHor.value(6).toLongLong();
+            const long long xlMin = qHor.value(7).toLongLong(), xlMax = qHor.value(8).toLongLong();
+            if (grp.inlineMax < grp.inlineMin) { grp.inlineMin = ilMin; grp.inlineMax = ilMax; grp.crosslineMin = xlMin; grp.crosslineMax = xlMax; }
+            else {
+                grp.inlineMin = std::min(grp.inlineMin, ilMin); grp.inlineMax = std::max(grp.inlineMax, ilMax);
+                grp.crosslineMin = std::min(grp.crosslineMin, xlMin); grp.crosslineMax = std::max(grp.crosslineMax, xlMax);
+            }
         }
     }
 
@@ -451,13 +655,21 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
                   return a.name < b.name;
               });
 
+    // 1b. 层位先后按共同网格点上的深浅重排：平均时间会被覆盖范围带偏（只在隆起区有值的
+    // Tg 平均时间小于 T83–T85），不能代表层序。矛盾/无共同点的层位对进 report.warnings。
+    if (!orderHorizonsByColocatedDepth(st, orderedHorizons, report.warnings, error))
+        return false;
+
     report.horizonCount = static_cast<int>(orderedHorizons.size());
     for (const auto& h : orderedHorizons) report.orderedHorizonNames.push_back(h.name);
 
     // 2. 提取工区各井的时深关系与井轨迹 XY 包围盒
     std::vector<CorrelationTimeDepthPreference> tdPrefs;
-    std::string ignoredErr;
-    readCorrelationTimeDepthPreferences(tdPrefs, ignoredErr);
+    std::string preferenceError;
+    if (!readCorrelationTimeDepthPreferences(tdPrefs, preferenceError)) {
+        error = "无法读取逐井时深优选，未使用推断时深关系：" + preferenceError;
+        return false;
+    }
     std::map<long long, long long> prefByWell;
     for (const auto& p : tdPrefs) prefByWell[p.wellId] = p.timeDepthId;
 
@@ -465,6 +677,7 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
     if (!listWellInfos(wells, error)) return false;
 
     std::vector<WellTdCurve> wellCurves;
+    std::map<long long, TdNormalization> tdByWell; // 井 → 所用时深表及归一化留痕（随标志层落库）
     double minX = std::numeric_limits<double>::infinity();
     double maxX = -std::numeric_limits<double>::infinity();
     double minY = std::numeric_limits<double>::infinity();
@@ -487,9 +700,32 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
                                prefId, options.autoDetectTimeSign, curve)) {
             expandBbox(curve.wellheadX, curve.wellheadY);
             for (const auto& pt : curve.points) expandBbox(pt.x, pt.y);
+            // 归一化剔除的点数不再静默：进报告逐井明细，并随物化道留痕。
+            tdByWell[w.id] = curve.normalization;
+            if (curve.normalization.dropped() > 0) {
+                ++report.wellsWithDroppedTdPoints;
+                report.tdPointsDropped += static_cast<long long>(curve.normalization.dropped());
+                report.warnings.push_back("井 " + w.value.wellName + " 的时深表 " + std::to_string(curve.normalization.points) +
+                    " 点中 " + std::to_string(curve.normalization.dropped()) +
+                    " 点在归一化时被剔除（基准面以上或时间随深度回落），地震层位深度按其余 " +
+                    std::to_string(curve.normalization.kept) + " 点换算");
+            }
             wellCurves.push_back(std::move(curve));
         } else {
             ++report.skippedWellCount;
+            if (curve.normalization.dropped() > 0) {
+                ++report.wellsWithDroppedTdPoints;
+                report.tdPointsDropped += static_cast<long long>(curve.normalization.dropped());
+            }
+            if (curve.normalization.repeatedTime) {
+                report.warnings.push_back("井 " + w.value.wellName + " 的时深表存在时间持平点，无法建立严格可逆的时深关系，未参与地震层位换算");
+            } else if (curve.normalization.dropped() > 0) {
+                report.warnings.push_back("井 " + w.value.wellName + " 的时深表 " +
+                    std::to_string(curve.normalization.points) + " 点中 " +
+                    std::to_string(curve.normalization.dropped()) +
+                    " 点在归一化时被剔除，剩余 " + std::to_string(curve.normalization.kept) +
+                    " 点，不足两个，未参与地震层位换算");
+            }
         }
     }
 
@@ -510,13 +746,16 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
                              {hid}, error, &qPts))
                     return false;
             }
+            const auto unitIt = h.timeUnitById.find(hid);
+            const std::string& unit = unitIt == h.timeUnitById.end() ? h.timeUnit : unitIt->second;
+            const double timeFactor = (unit == "s" || unit == "S") ? 1000.0 : 1.0;
             while (qPts.next()) {
                 SeismicHorizonPoint pt;
                 pt.inlineNumber = qPts.value(0).toInt();
                 pt.crosslineNumber = qPts.value(1).toInt();
                 pt.x = value(qPts.value(2));
                 pt.y = value(qPts.value(3));
-                pt.zTime = value(qPts.value(4));
+                pt.zTime = value(qPts.value(4)) * timeFactor; // 统一为 ms，后续采样不再看主资源单位
                 h.localPoints.push_back(pt);
             }
         }
@@ -649,7 +888,7 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
     // 6. 读取是否已有同 ID 方案头修订，提交地层方案快照
     std::string expectedHead;
     std::vector<StratigraphicSchemeSummary> existingSchemes;
-    if (listStratigraphicSchemes(existingSchemes, ignoredErr)) {
+    if (listStratigraphicSchemes(existingSchemes, preferenceError)) {
         for (const auto& s : existingSchemes) {
             if (s.id == scheme.id) {
                 expectedHead = s.headRevision.value;
@@ -674,7 +913,54 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
     }
 
     // 7. 在每口匹配井上落库 '地震层位'（T70-T72）与 '地震小层'（T70-T72-S1..S4）分层道及 '地震层位标志层'
-    if (options.materializeWellTracks && !intervalsByWell.empty()) {
+    if (options.materializeWellTracks && (!intervalsByWell.empty() || options.refreshMaterializedTracks)) {
+        // Published revisions and user edits retain their object IDs. Never
+        // identify generated ownership from a display name or legacy sheet.
+        const QString generator = QStringLiteral("paleo.seismic_stratigraphy");
+        struct GeneratedTrack { long long id = 0; QString name; QJsonObject sheet; long long count = -1, revision = -1; };
+        std::map<long long, std::vector<GeneratedTrack>> previous;   // wellId → 本方案此前物化的生成道
+        std::map<long long, std::vector<long long>> previousMarkers; // wellId → 本方案此前物化的标志层对象
+        if (options.refreshMaterializedTracks) {
+            const QString ownSheet = QStringLiteral(
+                "json_extract(CASE WHEN json_valid(t.sheet) THEN t.sheet ELSE '{}' END,'$.generator')=? AND "
+                "json_extract(CASE WHEN json_valid(t.sheet) THEN t.sheet ELSE '{}' END,'$.schemeId')=?");
+            QSqlQuery qPrevious;
+            if (!st.exec("SELECT t.well_id, t.id, t.name, t.sheet, (SELECT COUNT(*) FROM intervals i WHERE i.track_id=t.id), "
+                         "(SELECT r.revision FROM object_revisions r WHERE r.kind='intervals' AND r.object_id=t.id) "
+                         "FROM tracks t WHERE t.source_id IS NULL AND t.sheet IS NOT NULL AND " + ownSheet,
+                         {generator, q(committed.id)}, error, &qPrevious))
+                return false;
+            while (qPrevious.next()) {
+                GeneratedTrack g;
+                g.id = qPrevious.value(1).toLongLong();
+                g.name = qPrevious.value(2).toString();
+                g.sheet = object(qPrevious.value(3).toString());
+                g.count = qPrevious.value(4).toLongLong();
+                g.revision = qPrevious.value(5).isNull() ? -1 : qPrevious.value(5).toLongLong();
+                previous[qPrevious.value(0).toLongLong()].push_back(std::move(g));
+            }
+            qPrevious.finish();
+            QSqlQuery qMarkers;
+            const QString ownPayload = QStringLiteral(
+                "json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END,'$.generated.generator')=? AND "
+                "json_extract(CASE WHEN json_valid(payload) THEN payload ELSE '{}' END,'$.generated.schemeId')=?");
+            if (!st.exec("SELECT well_id, id FROM well_objects WHERE kind='markers' AND payload IS NOT NULL AND " + ownPayload,
+                         {generator, q(committed.id)}, error, &qMarkers))
+                return false;
+            while (qMarkers.next()) previousMarkers[qMarkers.value(0).toLongLong()].push_back(qMarkers.value(1).toLongLong());
+        }
+        // 物化后未被改过：修订计数仍等于物化时写进 sheet 的值且行数一致。该字段出现之前物化
+        // 的道只能看"修订 == 1 + 行数"（道插入计 1 次，其后每插入一行计 1 次；改一行即对不上）。
+        const auto unmodified = [](const GeneratedTrack& g) {
+            if (g.revision < 0 || g.count < 0) return false;
+            const QJsonValue materialized = g.sheet.value("materializedRevision");
+            const QJsonValue count = g.sheet.value("intervalCount");
+            if (materialized.isDouble() && count.isDouble())
+                return g.revision == materialized.toInt() && g.count == count.toInt();
+            return g.revision == 1 + g.count;
+        };
+        struct GeneratedRow { std::string name; double top, bottom; std::vector<Measurement> props; };
+
         for (const auto& [wellId, ipicks] : intervalsByWell) {
             if (isCancelled()) return false;
             DepthInfo mdInfo;mdInfo.depthType="MD";mdInfo.depthUnit="m";
@@ -682,11 +968,18 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
             if(!st.exec("SELECT depth_json FROM wells WHERE id=?",{wellId},error,&wellDepth))return false;
             if(wellDepth.next())mdInfo.mdReference=readDepth(object(wellDepth.value(0).toString())).mdReference;
             wellDepth.finish();const QString depthText=json(depthJson(mdInfo));
-            // Published revisions and user edits retain their object IDs. Never
-            // identify generated ownership from a display name or legacy sheet.
             const QJsonObject generated{{"generator","paleo.seismic_stratigraphy"},{"schema",1},
                 {"schemeId",q(committed.id)},{"schemeRevision",q(committed.revision.value)}};
             const QString generatedSheet=json(generated);
+            // 同一井的两类生成道与标志层共享一套深度解释。只要其中一条被改过，就整套
+            // 保留，不能只刷新另一条或标志层而形成混合修订。
+            bool modifiedWell = false;
+            for (const auto& g : previous[wellId]) modifiedWell |= !unmodified(g);
+            if (options.refreshMaterializedTracks && modifiedWell) {
+                report.warnings.push_back("井 " + std::to_string(wellId) +
+                    " 的地震层位生成道已被修改，整套生成道与标志层保留，未按新修订刷新");
+                continue;
+            }
             QSqlQuery existing;
             QString existingSql="SELECT 1 FROM tracks WHERE well_id=? AND source_id IS NULL AND ";
             QVariantList existingArgs{wellId};
@@ -694,82 +987,105 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
             else {
                 existingSql+="json_extract(CASE WHEN json_valid(sheet) THEN sheet ELSE '{}' END,'$.generator')=? "
                              "AND json_extract(CASE WHEN json_valid(sheet) THEN sheet ELSE '{}' END,'$.schemeId')=? LIMIT 1";
-                existingArgs<<QStringLiteral("paleo.seismic_stratigraphy")<<q(committed.id);
+                existingArgs<<generator<<q(committed.id);
             }
             if(!st.exec(existingSql,existingArgs,error,&existing))return false;
             const bool alreadyMaterialized=existing.next();existing.finish();
             if(alreadyMaterialized)continue;
 
-            // (a) 写入 '地震层位' 分层道（T70-T72 等）
-            QSqlQuery qInsTrack;
-            if (!st.exec("INSERT INTO tracks(well_id,source_id,name,type,depth_json,sheet) VALUES(?,NULL,?,?,?,?)",
-                         {wellId, QStringLiteral("地震层位"), QStringLiteral("地震层位"),
-                          depthText, generatedSheet},
-                         error, &qInsTrack))
-                return false;
-            const long long horizonTrackId = qInsTrack.lastInsertId().toLongLong();
-
-            int ordinal = 0;
+            // (a)/(b) 两类道的行先备好，再由 writeTrack 统一落库。
+            std::vector<GeneratedRow> horizonRows, subRows;
             for (const auto& ip : ipicks) {
-                std::vector<Measurement> props{
+                horizonRows.push_back({ip.intervalId, ip.topMd, ip.bottomMd, {
                     {"topTwtMs", "ms", ip.topTwtMs, ""},
                     {"bottomTwtMs", "ms", ip.bottomTwtMs, ""},
                     {"schemeId", "", Missing, committed.id},
                     {"schemeRevision", "", Missing, committed.revision.value},
-                    {"intervalId", "", Missing, ip.intervalId}
-                };
-                if (!st.exec("INSERT INTO intervals(track_id,ordinal,original_id,name,top,bottom,top_tvd,bottom_tvd,top_ss,bottom_ss,facies,top_unc,bottom_unc,not_penetrated,properties,source_row) "
-                             "VALUES(?,?,?,?,?,?,NULL,NULL,NULL,NULL,'',0,0,0,?,?)",
-                             {horizonTrackId, ordinal, ordinal + 1, q(ip.intervalId),
-                              number(ip.topMd), number(ip.bottomMd),
-                              json(measurementsJson(props)), ordinal + 1},
-                             error))
-                    return false;
-                ++ordinal;
-            }
-
-            // (b) 写入 '地震小层' 分层道（T70-T72-S1..S4 四等分小层）
-            QSqlQuery qInsSubTrack;
-            if (!st.exec("INSERT INTO tracks(well_id,source_id,name,type,depth_json,sheet) VALUES(?,NULL,?,?,?,?)",
-                         {wellId, QStringLiteral("地震小层"), QStringLiteral("地震小层"),
-                          depthText, generatedSheet},
-                         error, &qInsSubTrack))
-                return false;
-            const long long subTrackId = qInsSubTrack.lastInsertId().toLongLong();
-
-            int subOrdinal = 0;
-            for (const auto& ip : ipicks) {
+                    {"intervalId", "", Missing, ip.intervalId}}});
                 const std::array<double, 5> edgesMd{
                     ip.topMd, ip.internalMd[0], ip.internalMd[1], ip.internalMd[2], ip.bottomMd};
                 const std::array<double, 5> edgesTwt{
                     ip.topTwtMs, ip.internalTwtMs[0], ip.internalTwtMs[1], ip.internalTwtMs[2], ip.bottomTwtMs};
                 for (int sIdx = 1; sIdx <= SubIntervalCount; ++sIdx) {
                     const std::string subName = ip.intervalId + "-S" + std::to_string(sIdx);
-                    const double sTopMd = edgesMd[size_t(sIdx - 1)];
-                    const double sBotMd = edgesMd[size_t(sIdx)];
-                    const double sTopTwt = edgesTwt[size_t(sIdx - 1)];
-                    const double sBotTwt = edgesTwt[size_t(sIdx)];
-                    std::vector<Measurement> props{
-                        {"topTwtMs", "ms", sTopTwt, ""},
-                        {"bottomTwtMs", "ms", sBotTwt, ""},
+                    subRows.push_back({subName, edgesMd[size_t(sIdx - 1)], edgesMd[size_t(sIdx)], {
+                        {"topTwtMs", "ms", edgesTwt[size_t(sIdx - 1)], ""},
+                        {"bottomTwtMs", "ms", edgesTwt[size_t(sIdx)], ""},
                         {"schemeId", "", Missing, committed.id},
                         {"schemeRevision", "", Missing, committed.revision.value},
                         {"intervalId", "", Missing, ip.intervalId},
                         {"subIntervalId", "", Missing, subName},
-                        {"subIndex", "", double(sIdx), std::to_string(sIdx)}
-                    };
-                    if (!st.exec("INSERT INTO intervals(track_id,ordinal,original_id,name,top,bottom,top_tvd,bottom_tvd,top_ss,bottom_ss,facies,top_unc,bottom_unc,not_penetrated,properties,source_row) "
-                                 "VALUES(?,?,?,?,?,?,NULL,NULL,NULL,NULL,'',0,0,0,?,?)",
-                                 {subTrackId, subOrdinal, subOrdinal + 1, q(subName),
-                                  number(sTopMd), number(sBotMd),
-                                  json(measurementsJson(props)), subOrdinal + 1},
-                                 error))
-                        return false;
-                    ++subOrdinal;
+                        {"subIndex", "", double(sIdx), std::to_string(sIdx)}}});
                 }
             }
+            // 默认：插入新道（旧修订物化道一律保留）。refreshMaterializedTracks：同名既有生成道
+            // 未被改过 → 原地刷新（道 id 不变）并清掉它的未改重复副本；已被改过 → 整类跳过、
+            // 原样保留并告警，不往井上再加一条同名道。
+            const auto writeTrack = [&](const QString& trackName, const std::vector<GeneratedRow>& rows) -> bool {
+                long long trackId = 0;
+                std::vector<long long> duplicates;
+                bool modified = false;
+                if (options.refreshMaterializedTracks) {
+                    for (const auto& g : previous[wellId]) {
+                        if (g.name != trackName) continue;
+                        if (!unmodified(g)) modified = true;
+                        else if (!trackId) trackId = g.id;
+                        else duplicates.push_back(g.id);
+                    }
+                    if (modified) {
+                        report.warnings.push_back("井 " + std::to_string(wellId) + " 的" + s(trackName) +
+                            " 生成道已被修改，保留旧道，未按新修订刷新");
+                        return true;
+                    }
+                }
+                if (trackId) {
+                    if (!st.exec("DELETE FROM intervals WHERE track_id=?", {trackId}, error)) return false;
+                } else {
+                    QSqlQuery qInsTrack;
+                    if (!st.exec("INSERT INTO tracks(well_id,source_id,name,type,depth_json,sheet) VALUES(?,NULL,?,?,?,?)",
+                                 {wellId, trackName, trackName, depthText, generatedSheet}, error, &qInsTrack))
+                        return false;
+                    trackId = qInsTrack.lastInsertId().toLongLong();
+                }
+                int ordinal = 0;
+                for (const auto& row : rows) {
+                    if (!st.exec("INSERT INTO intervals(track_id,ordinal,original_id,name,top,bottom,top_tvd,bottom_tvd,top_ss,bottom_ss,facies,top_unc,bottom_unc,not_penetrated,properties,source_row) "
+                                 "VALUES(?,?,?,?,?,?,NULL,NULL,NULL,NULL,'',0,0,0,?,?)",
+                                 {trackId, ordinal, ordinal + 1, q(row.name), number(row.top), number(row.bottom),
+                                  json(measurementsJson(row.props)), ordinal + 1},
+                                 error))
+                        return false;
+                    ++ordinal;
+                }
+                if (trackId && options.refreshMaterializedTracks && !previous[wellId].empty()) {
+                    // 原地刷新：sheet 指向新修订，并记下刷新后的修订计数——道 id 不变，但任何
+                    // 之后的改动都会让它与行数对不上，下次刷新据此判定"被改过"。
+                    bool reused = false;
+                    for (const auto& g : previous[wellId]) reused |= g.id == trackId;
+                    for (long long duplicate : duplicates)
+                        if (!st.exec("DELETE FROM tracks WHERE id=?", {duplicate}, error)) return false;
+                    if (reused) {
+                        QSqlQuery qRevision;
+                        if (!st.exec("SELECT revision FROM object_revisions WHERE kind='intervals' AND object_id=?", {trackId}, error, &qRevision))
+                            return false;
+                        long long materialized = -1;
+                        if (qRevision.next()) materialized = qRevision.value(0).toLongLong();
+                        qRevision.finish();
+                        if (materialized < 0) { error = "object revision metadata unavailable"; return false; }
+                        // sheet 变更本身让修订计数 +1，写入的值即更新后的计数。
+                        QJsonObject stamped = generated;
+                        stamped["materializedRevision"] = static_cast<int>(materialized + 1);
+                        stamped["intervalCount"] = static_cast<int>(rows.size());
+                        if (!st.exec("UPDATE tracks SET sheet=? WHERE id=?", {json(stamped), trackId}, error)) return false;
+                        ++report.refreshedTrackCount;
+                    }
+                }
+                return true;
+            };
+            if (!writeTrack(QStringLiteral("地震层位"), horizonRows)) return false;
+            if (!writeTrack(QStringLiteral("地震小层"), subRows)) return false;
 
-            // (c) 写入 '地震层位标志层' (markers)
+            // (c) 写入 '地震层位标志层' (markers)：带上所用时深表的归一化留痕
             const auto hpIt = picksByWell.find(wellId);
             if (hpIt != picksByWell.end()) {
                 QJsonArray markerPoints;
@@ -787,18 +1103,49 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
                     ++mId;
                 }
                 if (!markerPoints.isEmpty()) {
-                    const QJsonObject payload{
+                    QJsonObject payload{
                         {"depth", depthJson(mdInfo)},
                         {"points", markerPoints},
                         {"generated",generated}
                     };
-                    if (!st.exec("INSERT INTO well_objects(well_id,source_id,kind,name,payload) VALUES(?,NULL,'markers',?,?)",
-                                 {wellId, QStringLiteral("地震层位标志层"), json(payload)}, error))
+                    const auto tdIt = tdByWell.find(wellId);
+                    if (tdIt != tdByWell.end())
+                        payload["timeDepth"] = QJsonObject{{"timeDepthId", static_cast<double>(tdIt->second.timeDepthId)},
+                            {"points", static_cast<int>(tdIt->second.points)}, {"kept", static_cast<int>(tdIt->second.kept)}};
+                    auto& markers = previousMarkers[wellId];
+                    if (options.refreshMaterializedTracks && !markers.empty()) {
+                        // 标志层没有编辑写路径，生成标记即所有权凭据：原地更新，清掉重复副本。
+                        if (!st.exec("UPDATE well_objects SET payload=? WHERE id=?", {json(payload), markers.front()}, error)) return false;
+                        for (std::size_t k = 1; k < markers.size(); ++k)
+                            if (!st.exec("DELETE FROM well_objects WHERE id=?", {markers[k]}, error)) return false;
+                    } else if (!st.exec("INSERT INTO well_objects(well_id,source_id,kind,name,payload) VALUES(?,NULL,'markers',?,?)",
+                                        {wellId, QStringLiteral("地震层位标志层"), json(payload)}, error))
                         return false;
                 }
             }
         }
-
+        // 已不能关联层位的井（时深表删除、层位不再覆盖）：未修改的生成道移除，被改过的
+        // 道与对应标志层保留；若仍有被修改的道，标志层只保留一份，避免重复副本。
+        if (options.refreshMaterializedTracks) {
+            // tracks 已被外部删除、只剩标志层的井也要清理；不能只遍历 previous tracks。
+            std::set<long long> previousWells;
+            for (const auto& [wellId, tracks] : previous) previousWells.insert(wellId);
+            for (const auto& [wellId, markers] : previousMarkers) previousWells.insert(wellId);
+            for (const long long wellId : previousWells) {
+                if (intervalsByWell.count(wellId)) continue;
+                bool modifiedWell = false;
+                for (const auto& g : previous[wellId]) {
+                    if (!unmodified(g)) {
+                        modifiedWell = true;
+                        report.warnings.push_back("井 " + std::to_string(wellId) + " 的" + s(g.name) +
+                            " 生成道已被修改，井已不能关联地震层位，旧道与标志层保留");
+                    } else if (!st.exec("DELETE FROM tracks WHERE id=?", {g.id}, error)) return false;
+                }
+                const auto& markers = previousMarkers[wellId];
+                for (std::size_t k = modifiedWell ? 1 : 0; k < markers.size(); ++k)
+                    if (!st.exec("DELETE FROM well_objects WHERE id=?", {markers[k]}, error)) return false;
+            }
+        }
     }
     if(isCancelled() || !publication.commit(error))return false;
     reportState.published=true;return true;
