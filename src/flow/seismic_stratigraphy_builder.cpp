@@ -1,8 +1,9 @@
-// 井震统一地层框架构建与按地层/小层查询测井道服务：
-// 1. 导入期由地震层位 + 时深关系自动建立父层段（T70-T72）及四等分小层（T70-T72-S1..S4），并在井上落库地层道；
-// 2. 提供按地震小层/层位或常规地质分层道提取测井曲线与辅助层段道的统一查询接口。
+// 井震统一地层框架构建与按层段查询测井道服务：
+// 1. 导入期由地震层位 + 时深关系自动建立父层段（T70-T72），并在井上落库地层道；
+// 2. 提供按地震层段或常规地质分层道提取测井曲线与辅助层段道的统一查询接口。
 #include "paleo_data/service.h"
 #include "store/project_store.h"
+#include "store/seismic_track_provenance.h"
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -20,7 +21,6 @@ using namespace detail;
 namespace fw = framework;
 
 namespace {
-
 struct HorizonGroup {
     long long primaryId = 0;
     std::vector<long long> allIds;
@@ -641,7 +641,7 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
     }
 
     if (byName.size() < 2) {
-        error = "工区有效地震层位少于 2 个，无法建立相邻层间单元与四等分小层";
+        error = "工区有效地震层位少于 2 个，无法建立相邻层间单元";
         return false;
     }
 
@@ -761,12 +761,12 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
         }
     }
 
-    // 4. 组装 StratigraphicScheme（使用可读稳定标识：T70、T70-T72、T70-T72-S1..S4）
+    // 4. 组装 StratigraphicScheme（使用可读稳定标识：T70、T70-T72）
     StratigraphicScheme scheme;
     scheme.id = options.schemeId.empty() ? "default" : options.schemeId;
-    scheme.name = options.schemeName.empty() ? "地震层序地层方案（四等分小层）" : options.schemeName;
+    scheme.name = options.schemeName.empty() ? "地震层序地层方案" : options.schemeName;
     scheme.author = "DataService::buildSeismicStratigraphicFramework";
-    scheme.note = "由工区地震层位与井时深关系自动建立（含四等分小层 S1..S4）";
+    scheme.note = "由工区地震层位与井时深关系建立";
 
     for (size_t i = 0; i < orderedHorizons.size(); ++i) {
         StratigraphicBoundary b;
@@ -790,17 +790,6 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
         iv.status = "valid";
         scheme.intervals.push_back(iv);
 
-        for (int sIdx = 1; sIdx <= SubIntervalCount; ++sIdx) {
-            StratigraphicSubInterval sub;
-            sub.id = SubIntervalId{iv.id.value + "-S" + std::to_string(sIdx)};
-            sub.interval = iv.id;
-            sub.index = sIdx;
-            sub.status = "valid";
-            scheme.subIntervals.push_back(sub);
-        }
-        SubIntervalDivision div;
-        div.interval = iv.id;
-        scheme.divisions.push_back(div);
     }
 
     // 5. 求取每口井在各层位面上的交点 (MD, TWT)，生成井层段出现记录与井内分层道
@@ -818,8 +807,6 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
         double bottomMd = Missing;
         double topTwtMs = Missing;
         double bottomTwtMs = Missing;
-        std::array<double, 3> internalMd{Missing, Missing, Missing};
-        std::array<double, 3> internalTwtMs{Missing, Missing, Missing};
     };
     std::map<long long, std::vector<WellResolvedHorizonPick>> picksByWell;
     std::map<long long, std::vector<WellResolvedIntervalPick>> intervalsByWell;
@@ -849,11 +836,6 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
                 occ.depthUnit = "m";
                 occ.top = topPick.md;
                 occ.bottom = botPick.md;
-                for (int k = 0; k < 3; ++k) {
-                    const double frac = 0.25 * double(k + 1);
-                    occ.internal[size_t(k)] = topPick.md + frac * (botPick.md - topPick.md);
-                    occ.internalStatus[size_t(k)] = "derived";
-                }
                 occ.status = "complete";
                 scheme.wellOccurrences.push_back(occ);
 
@@ -865,13 +847,6 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
                 wp.bottomMd = botPick.md;
                 wp.topTwtMs = topPick.twtMs;
                 wp.bottomTwtMs = botPick.twtMs;
-                wp.internalMd = occ.internal;
-                for (int k = 0; k < 3; ++k) {
-                    const double frac = 0.25 * double(k + 1);
-                    wp.internalTwtMs[size_t(k)] = isFinite(topPick.twtMs) && isFinite(botPick.twtMs)
-                        ? (topPick.twtMs + frac * (botPick.twtMs - topPick.twtMs))
-                        : interpolateTwtAtMd(wc, occ.internal[size_t(k)]);
-                }
                 ipicks.push_back(wp);
             }
         }
@@ -912,7 +887,7 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
         report.warnings.push_back(iss.code + ": " + iss.message);
     }
 
-    // 7. 在每口匹配井上落库 '地震层位'（T70-T72）与 '地震小层'（T70-T72-S1..S4）分层道及 '地震层位标志层'
+    // 7. 在每口匹配井上落库 '地震层位'（T70-T72）分层道及 '地震层位标志层'
     if (options.materializeWellTracks && (!intervalsByWell.empty() || options.refreshMaterializedTracks)) {
         // Published revisions and user edits retain their object IDs. Never
         // identify generated ownership from a display name or legacy sheet.
@@ -993,8 +968,8 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
             const bool alreadyMaterialized=existing.next();existing.finish();
             if(alreadyMaterialized)continue;
 
-            // (a)/(b) 两类道的行先备好，再由 writeTrack 统一落库。
-            std::vector<GeneratedRow> horizonRows, subRows;
+            // (a) '地震层位' 道的行先备好，再由 writeTrack 统一落库；不再生成四等分小层。
+            std::vector<GeneratedRow> horizonRows;
             for (const auto& ip : ipicks) {
                 horizonRows.push_back({ip.intervalId, ip.topMd, ip.bottomMd, {
                     {"topTwtMs", "ms", ip.topTwtMs, ""},
@@ -1002,21 +977,6 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
                     {"schemeId", "", Missing, committed.id},
                     {"schemeRevision", "", Missing, committed.revision.value},
                     {"intervalId", "", Missing, ip.intervalId}}});
-                const std::array<double, 5> edgesMd{
-                    ip.topMd, ip.internalMd[0], ip.internalMd[1], ip.internalMd[2], ip.bottomMd};
-                const std::array<double, 5> edgesTwt{
-                    ip.topTwtMs, ip.internalTwtMs[0], ip.internalTwtMs[1], ip.internalTwtMs[2], ip.bottomTwtMs};
-                for (int sIdx = 1; sIdx <= SubIntervalCount; ++sIdx) {
-                    const std::string subName = ip.intervalId + "-S" + std::to_string(sIdx);
-                    subRows.push_back({subName, edgesMd[size_t(sIdx - 1)], edgesMd[size_t(sIdx)], {
-                        {"topTwtMs", "ms", edgesTwt[size_t(sIdx - 1)], ""},
-                        {"bottomTwtMs", "ms", edgesTwt[size_t(sIdx)], ""},
-                        {"schemeId", "", Missing, committed.id},
-                        {"schemeRevision", "", Missing, committed.revision.value},
-                        {"intervalId", "", Missing, ip.intervalId},
-                        {"subIntervalId", "", Missing, subName},
-                        {"subIndex", "", double(sIdx), std::to_string(sIdx)}}});
-                }
             }
             // 默认：插入新道（旧修订物化道一律保留）。refreshMaterializedTracks：同名既有生成道
             // 未被改过 → 原地刷新（道 id 不变）并清掉它的未改重复副本；已被改过 → 整类跳过、
@@ -1083,9 +1043,8 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
                 return true;
             };
             if (!writeTrack(QStringLiteral("地震层位"), horizonRows)) return false;
-            if (!writeTrack(QStringLiteral("地震小层"), subRows)) return false;
 
-            // (c) 写入 '地震层位标志层' (markers)：带上所用时深表的归一化留痕
+            // (b) 写入 '地震层位标志层' (markers)：带上所用时深表的归一化留痕
             const auto hpIt = picksByWell.find(wellId);
             if (hpIt != picksByWell.end()) {
                 QJsonArray markerPoints;
@@ -1159,7 +1118,7 @@ bool DataService::listAvailableStratigraphicTracks(std::vector<StratigraphicTrac
     auto& st = impl_->store;
     if (!st.db.isOpen()) { error = "请先打开工区"; return false; }
 
-    // 1. 列出统一地层方案中的地震小层与地震层位体系
+    // 1. 列出统一地层方案中的地震层位体系
     std::vector<StratigraphicSchemeSummary> schemes;
     if (!listStratigraphicSchemes(schemes, error)) return false;
     for (const auto& sum : schemes) {
@@ -1171,22 +1130,6 @@ bool DataService::listAvailableStratigraphicTracks(std::vector<StratigraphicTrac
             if (isFinite(occ.top) && isFinite(occ.bottom) && occ.bottom > occ.top)
                 schemeWells.insert(occ.wellId);
         }
-
-        StratigraphicTrackDescriptor subDesc;
-        subDesc.source = StratigraphicTrackSource::SeismicFramework;
-        subDesc.schemeId = scheme.id;
-        subDesc.trackName = "地震小层";
-        subDesc.trackType = "seismic_subinterval";
-        subDesc.wellCount = static_cast<int>(schemeWells.size());
-        for (const auto& iv : scheme.intervals) {
-            const auto* t = fw::findBoundary(scheme, iv.top);
-            const auto* b = fw::findBoundary(scheme, iv.bottom);
-            const std::string base = (t && b) ? (t->name + "-" + b->name) : iv.id.value;
-            for (const auto* sub : fw::subIntervalsOf(scheme, iv.id)) {
-                subDesc.unitNames.push_back(base + "-S" + std::to_string(sub->index));
-            }
-        }
-        tracks.push_back(std::move(subDesc));
 
         StratigraphicTrackDescriptor ivDesc;
         ivDesc.source = StratigraphicTrackSource::SeismicFramework;
@@ -1205,7 +1148,7 @@ bool DataService::listAvailableStratigraphicTracks(std::vector<StratigraphicTrac
     // 2. 列出井内分层道（tracks 表：包含组、段、地震小层、地震层位及其他分层道）
     QSqlQuery qTracks;
     if (!st.exec("SELECT name, COALESCE(type,''), COUNT(DISTINCT well_id) "
-                 "FROM tracks WHERE name IS NOT NULL AND name<>'' "
+                 "FROM tracks t WHERE name IS NOT NULL AND name<>'' AND NOT " + generatedSeismicSubdivisionSql() + " "
                  "GROUP BY name, COALESCE(type,'') ORDER BY MIN(id)",
                  {}, error, &qTracks))
         return false;
@@ -1219,7 +1162,7 @@ bool DataService::listAvailableStratigraphicTracks(std::vector<StratigraphicTrac
 
         QSqlQuery qUnits;
         if (!st.exec("SELECT i.name FROM intervals i JOIN tracks t ON t.id = i.track_id "
-                     "WHERE t.name=? AND i.name IS NOT NULL AND i.name<>'' "
+                     "WHERE t.name=? AND NOT " + generatedSeismicSubdivisionSql() + " AND i.name IS NOT NULL AND i.name<>'' "
                      "GROUP BY i.name ORDER BY AVG(i.top), MIN(i.ordinal), MIN(i.id)",
                      {q(desc.trackName)}, error, &qUnits))
             return false;
@@ -1314,29 +1257,27 @@ bool DataService::queryWellLogsByStratigraphy(const WellIntervalLogQuery& query,
     if (sel.source == StratigraphicTrackSource::SeismicFramework)
         if(!(hasScheme=readStratigraphicScheme(schemeId,sel.revision,scheme,error)))return false;
 
-    const StratigraphicSubInterval* matchedSub = nullptr;
     const StratigraphicInterval* matchedIv = nullptr;
     if (hasScheme) {
         if (!sel.subIntervalId.empty()) {
-            matchedSub=fw::findSubInterval(scheme,sel.subIntervalId);
-            if(!matchedSub) {error="指定小层编号不属于该方案修订";return false;}
-            if(!sel.intervalId.empty() && sel.intervalId!=matchedSub->interval) {
-                error="指定小层编号与父层编号冲突";return false;
-            }
+            error="请选择相邻界面之间的完整层段";return false;
         } else if(!sel.intervalId.empty()) {
             matchedIv=fw::findInterval(scheme,sel.intervalId);
             if(!matchedIv) {error="指定父层编号不属于该方案修订";return false;}
+            const auto parentName=q(fw::displayName(scheme,matchedIv->id));
+            const auto label=q(sel.unitName);
+            const auto suffix=label.right(3).toUpper();
+            if (suffix.size()==3 && (suffix.front()=='/' || suffix.front()=='-') && suffix[1]=='S' &&
+                suffix[2]>='1' && suffix[2]<='4' && label!=parentName &&
+                label!=QString(parentName).replace(QChar(0x2013),'-') && sel.unitName!=matchedIv->id.value) {
+                error="历史小层名称与完整层段编号不符";return false;
+            }
         } else if(!sel.unitName.empty()) {
             const auto normalize=[](QString label) {
                 label.replace(QChar(0x2013),'-');label.replace(QChar(0x2014),'-');label.replace('~','-');
                 label.replace("/S","-S");label.replace("/s","-S");label.replace("-s","-S");return label;
             };
             const auto label=normalize(q(sel.unitName));size_t matches=0;
-            for(const auto& candidate:scheme.subIntervals) {
-                if(candidate.id.value==sel.unitName || normalize(q(fw::displayName(scheme,candidate.id)))==label) {
-                    matchedSub=&candidate;++matches;
-                }
-            }
             for(const auto& candidate:scheme.intervals) {
                 if(candidate.id.value==sel.unitName || normalize(q(fw::displayName(scheme,candidate.id)))==label) {
                     matchedIv=&candidate;++matches;
@@ -1344,7 +1285,7 @@ bool DataService::queryWellLogsByStratigraphy(const WellIntervalLogQuery& query,
             }
             if(matches>1) {error="方案修订中的层段名称存在歧义，请指定准确层段编号";return false;}
         }
-        if(!matchedSub && !matchedIv) {error="指定方案修订中没有该层段或小层";return false;}
+        if(!matchedIv) {error="指定方案修订中没有该层段";return false;}
     }
 
     // 读取时深首选设置以便填充 [topTimeMs, bottomTimeMs]
@@ -1441,55 +1382,25 @@ bool DataService::queryWellLogsByStratigraphy(const WellIntervalLogQuery& query,
             slice.wellheadY = it->second.wellheadY;
         }
 
-        // (a) 优先从 StratigraphicScheme 解析地震小层或父层位深度
-        if (matchedSub) {
-            const auto range = fw::wellRange(scheme, wellId, matchedSub->id);
-            const auto* iv = fw::findInterval(scheme, matchedSub->interval);
-            const auto* t = iv ? fw::findBoundary(scheme, iv->top) : nullptr;
-            const auto* b = iv ? fw::findBoundary(scheme, iv->bottom) : nullptr;
-            const std::string readable = (t && b)
-                ? (t->name + "-" + b->name + "-S" + std::to_string(matchedSub->index))
-                : matchedSub->id.value;
-            slice.unitId = matchedSub->id.value;
-            slice.unitName = readable;
-            slice.trackName = "地震小层";
-            if (range.resolved && isFinite(range.top) && isFinite(range.bottom) && range.bottom > range.top) {
-                slice.depthType = range.depthType;
-                slice.depthUnit = range.depthUnit;
-                slice.topDepth = range.top;
-                slice.bottomDepth = range.bottom;
-                slice.thickness = range.bottom - range.top;
-                slice.resolved = true;
-            } else {
-                slice.unresolvedReason = range.reason;
-            }
-        } else if (matchedIv) {
+        // (a) 优先从 StratigraphicScheme 解析完整层段深度
+        if (matchedIv) {
             const auto* t = fw::findBoundary(scheme, matchedIv->top);
             const auto* b = fw::findBoundary(scheme, matchedIv->bottom);
             const std::string readable = (t && b) ? (t->name + "-" + b->name) : matchedIv->id.value;
             slice.unitId = matchedIv->id.value;
             slice.unitName = readable;
             slice.trackName = "地震层位";
-            for (const auto& occ : scheme.wellOccurrences) {
-                if (occ.wellId == wellId && occ.interval == matchedIv->id) {
-                    if (isFinite(occ.top) && isFinite(occ.bottom) && occ.bottom > occ.top) {
-                        slice.depthType = occ.depthType;
-                        slice.depthUnit = occ.depthUnit;
-                        slice.topDepth = occ.top;
-                        slice.bottomDepth = occ.bottom;
-                        slice.thickness = occ.bottom - occ.top;
-                        slice.resolved = true;
-                    } else {
-                        slice.unresolvedReason = "父层位在该井顶底缺失或未钻穿";
-                    }
-                    break;
-                }
-            }
-            if (!slice.resolved && slice.unresolvedReason.empty())
-                slice.unresolvedReason = "该井无此地震层位记录";
+            const auto range=fw::wellIntervalRange(scheme,wellId,matchedIv->id);
+            slice.resolved=range.resolved;
+            slice.unresolvedReason=range.reason;
+            slice.depthType=range.depthType;
+            slice.depthUnit=range.depthUnit;
+            slice.topDepth=range.top;
+            slice.bottomDepth=range.bottom;
+            slice.thickness=range.bottom-range.top;
         }
 
-        // (b) 若未在 StratigraphicScheme 命中（或用户请求的是常规分层道，如 '段'/'组'/'地震小层'），查询 tracks/intervals 表
+        // (b) 显式选择井内地质道时查询 tracks/intervals 表
         if (sel.source==StratigraphicTrackSource::WellIntervalTrack) {
             std::string targetUnit = sel.unitName;
             if (targetUnit.empty() && !sel.subIntervalId.empty()) targetUnit = sel.subIntervalId.value;
@@ -1498,7 +1409,7 @@ bool DataService::queryWellLogsByStratigraphy(const WellIntervalLogQuery& query,
             if (!targetUnit.empty() || sel.intervalRecordId>0) {
                 QString sql = "SELECT t.id, t.name, MIN(i.top), MAX(i.bottom),COUNT(i.id),MIN(i.id),MIN(i.name) "
                               "FROM intervals i JOIN tracks t ON t.id = i.track_id "
-                              "WHERE t.well_id=? AND i.top IS NOT NULL AND i.bottom IS NOT NULL AND i.bottom > i.top";
+                              "WHERE t.well_id=? AND NOT " + generatedSeismicSubdivisionSql() + " AND i.top IS NOT NULL AND i.bottom IS NOT NULL AND i.bottom > i.top";
                 QVariantList args{wellId};
                 if(sel.intervalRecordId<=0){sql+=" AND i.name=?";args<<q(targetUnit);}
                 if(sel.trackId>0){sql+=" AND t.id=?";args<<sel.trackId;}
@@ -1604,20 +1515,13 @@ bool DataService::queryWellLogsByStratigraphy(const WellIntervalLogQuery& query,
                        std::adjacent_find(rawTable.depths.begin(),rawTable.depths.end(),[](double a,double b){return b<=a;})!=rawTable.depths.end()) {
                         error="重采样需要严格递增的深度轴，未排序或合并原始样点";return false;
                     }
-                    const bool exclusiveBottom=matchedSub&&matchedSub->index<SubIntervalCount;
-                    if(exclusiveBottom){
-                        while(!rawTable.depths.empty()&&rawTable.depths.back()>=slice.bottomDepth){
-                            const auto index=rawTable.depths.size()-1;rawTable.depths.pop_back();
-                            for(auto &column:rawTable.columns){if(column.values.size()>index)column.values.resize(index);if(column.quality.size()>index)column.quality.resize(index);}
-                        }
-                    }
                     if (query.resampleStepMeters > 0.0 && !rawTable.depths.empty()) {
                         const double stepInAxis=query.resampleStepMeters*(rangeDepth.depthUnit=="ft"?1.0/0.3048:1.0);
                         if(!isFinite(stepInAxis) || slice.topDepth+stepInAxis<=slice.topDepth) {
                             error="重采样步长无法推进深度轴";return false;
                         }
                         const long double steps=(static_cast<long double>(slice.bottomDepth)-slice.topDepth)/stepInAxis;
-                        const long double count=exclusiveBottom?std::ceil(steps):std::floor(steps)+1;
+                        const long double count=std::floor(steps)+1;
                         if(!std::isfinite(count) || count<1 || count>query.maxSamplesPerWell) {
                             error="重采样样点数超过单井预算";return false;
                         }
@@ -1628,7 +1532,7 @@ bool DataService::queryWellLogsByStratigraphy(const WellIntervalLogQuery& query,
                         for(size_t i=0;i<samples;++i) {
                             if((i&4095)==0 && stopped())return false;
                             const double d=slice.topDepth+double(i)*stepInAxis;
-                            if(exclusiveBottom?d>=slice.bottomDepth:d>slice.bottomDepth)break;
+                            if(d>slice.bottomDepth)break;
                             uniformDepths.push_back(d);
                         }
                         slice.featureTable = resampleFeatureTable(rawTable, uniformDepths, uniformDepths);
@@ -1643,7 +1547,7 @@ bool DataService::queryWellLogsByStratigraphy(const WellIntervalLogQuery& query,
                         std::vector<double> relAxis(size_t(K), 0.0);
                         for (int k = 0; k < K; ++k) {
                             if((k&4095)==0 && stopped())return false;
-                            const double f = (K == 1) ? 0.5 : (double(k) / double(exclusiveBottom?K:K-1));
+                            const double f = (K == 1) ? 0.5 : (double(k) / double(K-1));
                             relAxis[size_t(k)] = f;
                             targetDepths[size_t(k)] = slice.topDepth + f * (slice.bottomDepth - slice.topDepth);
                         }
@@ -1672,6 +1576,7 @@ bool DataService::queryWellLogsByStratigraphy(const WellIntervalLogQuery& query,
                     IntervalTrack info;if(!readIntervalTrackInfo(trackId,info,error))return false;
                     if(!sameDepth(rangeDepth,info.depthInfo))continue;
                     const auto generated=object(q(info.sourceSheet));
+                    if (info.generatedSeismicSubdivision) continue;
                     if(generated["generator"].toString()=="paleo.seismic_stratigraphy" &&
                        (sel.source!=StratigraphicTrackSource::SeismicFramework || generated["schemeId"].toString()!=q(scheme.id) ||
                         generated["schemeRevision"].toString()!=q(scheme.revision.value)))continue;

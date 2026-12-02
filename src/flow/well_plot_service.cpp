@@ -43,7 +43,7 @@ bool DataService::readWellPlotData(long long well, const WellPlotOptions& option
        (options.includePhotos&&!listData("core_photos",well,photos,error)))return false;
     long long remaining=options.maxValues;
     const auto reserve=[&](long long count){if(count<0||count>remaining){error="Well plot exceeds value budget";return false;}remaining-=count;return true;};
-    for(const auto& entries:{&logs,&tracks,&markers,&photos})for(const auto& entry:*entries)if(!reserve(entry.count))return false;
+    for(const auto& entries:{&logs,&markers,&photos})for(const auto& entry:*entries)if(!reserve(entry.count))return false;
     std::set<long long> seen;
     for(const auto& entry:logs) {
         if(stopped())return false;
@@ -55,7 +55,9 @@ bool DataService::readWellPlotData(long long well, const WellPlotOptions& option
     for(const auto& entry:tracks) {
         if(stopped())return false;
         WellPlotIntervals item;item.entry=entry;std::vector<IntervalRecord> values;
-        if(!readIntervalTrackInfo(entry.id,item.value,error)||!readIntervals(entry.id,Missing,Missing,values,error))return false;
+        if(!readIntervalTrackInfo(entry.id,item.value,error))return false;
+        if(item.value.generatedSeismicSubdivision) continue;
+        if(!reserve(entry.count)||!readIntervals(entry.id,Missing,Missing,values,error))return false;
         for(auto& value:values)item.value.intervals.push_back(std::move(value.value));
         next.intervals.push_back(std::move(item));
     }

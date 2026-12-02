@@ -49,12 +49,7 @@ bool comparable(const WellIntervalOccurrence &a,const WellIntervalOccurrence &b)
     return (a.depthType=="MD"||a.depthType=="TVD"||a.depthType=="TVDSS")&&
         a.depthType==b.depthType&&finite(depthScale(a))&&finite(depthScale(b));
 }
-bool strictlyIncreasing(const std::array<double, 3>& f, double lo, double hi)
-{
-    double prev = lo;
-    for (double v : f) { if (!finite(v) || !(v > prev)) return false; prev = v; }
-    return hi > prev;
-}
+
 }
 
 void deriveUnits(StratigraphicScheme& scheme, const std::string& idSeed)
@@ -81,25 +76,15 @@ void deriveUnits(StratigraphicScheme& scheme, const std::string& idSeed)
         intervals.push_back(iv);
     }
     scheme.intervals = intervals;
-    std::vector<StratigraphicSubInterval> subs;
-    std::vector<SubIntervalDivision> divisions;
-    for (const auto& iv : scheme.intervals) {
-        for (int n = 1; n <= SubIntervalCount; ++n) {
-            StratigraphicSubInterval sub;
-            bool found = false;
-            for (const auto& old : scheme.subIntervals)
-                if (old.interval == iv.id && old.index == n) { sub = old; found = true; break; }
-            if (!found) {
-                sub.id.value = "sub-" + fnv(seed + "|sub|" + iv.id.value + "|" + std::to_string(n));
-                sub.interval = iv.id; sub.index = n;
-            }
-            subs.push_back(sub);
-        }
-        if (const auto* d = divisionOf(scheme, iv.id)) divisions.push_back(*d);
-        else { SubIntervalDivision fresh; fresh.interval = iv.id; divisions.push_back(fresh); }
+    // New revisions contain only intervals between the interpreted boundaries.
+    // Historical revisions retain their original children in the stored snapshot.
+    scheme.subIntervals.clear();
+    scheme.divisions.clear();
+    for (auto& occurrence : scheme.wellOccurrences) {
+        occurrence.internal = {Missing, Missing, Missing};
+        occurrence.internalStatus = {};
+        occurrence.locked = {};
     }
-    scheme.subIntervals = subs;
-    scheme.divisions = divisions;
     // 删除引用已不存在父单元的井出现（父单元由界面相邻关系唯一决定）
     std::set<std::string> live;
     for (const auto& iv : scheme.intervals) live.insert(iv.id.value);
@@ -134,15 +119,6 @@ std::vector<FrameworkIssue> validate(const StratigraphicScheme& s)
         unique(iv.id.value, "父单元");
         if (!adjacent.count({iv.top.value, iv.bottom.value}))
             issue(out, "error", "not_adjacent", iv.id.value, "父单元顶底不是相邻有序界面或顶底倒置");
-        std::set<int> idx;
-        int count = 0;
-        for (const auto& sub : s.subIntervals) if (sub.interval == iv.id) { ++count; idx.insert(sub.index); }
-        if (count != SubIntervalCount || idx != std::set<int>{1, 2, 3, 4})
-            issue(out, "error", "subinterval_count", iv.id.value, "父单元必须恰有 S1–S4 四个子层段");
-        const auto* d = divisionOf(s, iv.id);
-        if (!d) issue(out, "error", "division_missing", iv.id.value, "缺少内部分界定义");
-        else if (!strictlyIncreasing(d->fractions, 0.0, 1.0))
-            issue(out, "error", "division_order", iv.id.value, "内部分界比例必须位于 (0,1) 且严格递增");
     }
     for (const auto& sub : s.subIntervals) {
         unique(sub.id.value, "子层段");
@@ -244,7 +220,7 @@ const StratigraphicInterval* resolveInterval(const StratigraphicScheme& s, const
         if (t && b && (t->name + "-" + b->name) == idOrName) return &iv;
     }
     const auto leg = resolveLegacyLabel(s, idOrName);
-    if (!leg.interval.empty()) return findInterval(s, leg.interval);
+    if (leg.status=="resolved_candidate" && !leg.interval.empty() && leg.subInterval.empty()) return findInterval(s, leg.interval);
     return nullptr;
 }
 const StratigraphicSubInterval* resolveSubInterval(const StratigraphicScheme& s, const std::string& idOrName)
@@ -316,6 +292,35 @@ static WellSubIntervalRange rangeOf(const StratigraphicScheme& s,long long wellI
     return r;
 }
 
+WellSubIntervalRange wellIntervalRange(const StratigraphicScheme& scheme, long long wellId, const IntervalId& interval,
+                                       const std::string& occurrenceId)
+{
+    WellSubIntervalRange result;
+    result.interval = interval;
+    result.wellId = wellId;
+    result.provisional = false;
+    if (!findInterval(scheme, interval)) { result.reason = "未知层段"; return result; }
+    const WellIntervalOccurrence* occurrence = nullptr;
+    for (const auto& candidate : scheme.wellOccurrences) {
+        if (candidate.interval != interval || candidate.wellId != wellId ||
+            (!occurrenceId.empty() && candidate.occurrenceId != occurrenceId)) continue;
+        if (occurrence) { result.reason = "该井此层段有多次出现，须选择实际井段"; return result; }
+        occurrence = &candidate;
+    }
+    if (!occurrence) { result.reason = "该井无此层段记录"; return result; }
+    result.depthType = occurrence->depthType;
+    result.depthUnit = occurrence->depthUnit;
+    if (occurrence->status == "pinched_out") result.reason = "层段在该井尖灭";
+    else if (!finite(occurrence->top) || !finite(occurrence->bottom)) result.reason = "层段顶底缺失或未钻穿";
+    else if (!(occurrence->bottom > occurrence->top)) result.reason = "层段零厚度或逆序";
+    else {
+        result.top = occurrence->top;
+        result.bottom = occurrence->bottom;
+        result.resolved = true;
+    }
+    return result;
+}
+
 WellSubIntervalRange wellRange(const StratigraphicScheme& s,long long wellId,const SubIntervalId& id) {
     const auto *sub=findSubInterval(s,id);
     const auto *occurrence=sub?occurrenceOf(s,wellId,sub->interval):nullptr;
@@ -337,38 +342,22 @@ WellSubIntervalRange wellRangeForOccurrence(const StratigraphicScheme& s,long lo
     return rangeOf(s,wellId,id,selected);
 }
 
-bool setWellInternalBoundaries(StratigraphicScheme& s, long long wellId, const IntervalId& interval,
-                               const std::array<double, 3>& depths, const std::string& status, std::string& error)
+bool setWellInternalBoundaries(StratigraphicScheme&, long long, const IntervalId&,
+                               const std::array<double, 3>&, const std::string&, std::string& error)
 {
-    if(std::count_if(s.wellOccurrences.begin(),s.wellOccurrences.end(),[&](const auto &occurrence){
-        return occurrence.wellId==wellId&&occurrence.interval==interval;})>1) {
-        error="该井此父单元有多次出现，未选择出现时不能修改首条";return false;
-    }
-    for (auto& o : s.wellOccurrences) {
-        if (o.wellId != wellId || !(o.interval == interval)) continue;
-        if (!finite(o.top) || !finite(o.bottom)) { error = "父单元顶底不完整，不能设置内部分界"; return false; }
-        if (!strictlyIncreasing(depths, o.top, o.bottom)) { error = "内部分界必须严格位于顶底之间且顶→底递增"; return false; }
-        for (int k = 0; k < 3; ++k) {
-            if (o.locked[k] && o.internal[k] != depths[k]) { error = "分界已锁定保护"; return false; }
-        }
-        o.internal = depths;
-        o.internalStatus = {status, status, status};
-        return true;
-    }
-    error = "该井没有此父单元的分层记录";
+    error = "新修订仅采用相邻界面的顶底，不支持设置内部分界";
     return false;
 }
 
 SeismicSubIntervalMask seismicMask(const std::vector<double>& top, const std::vector<double>& bottom,
-                                   double t0, double dt, std::size_t ns, const SubIntervalDivision& d, int index)
+                                   double t0, double dt, std::size_t ns, const SubIntervalDivision&, int index)
 {
     SeismicSubIntervalMask m;
     m.traceCount = std::min(top.size(), bottom.size());
     m.sampleCount = ns;
     m.values.assign(m.traceCount * ns, 0);
-    if (index < 1 || index > 4 || !finite(dt) || dt <= 0 || !finite(t0)) return m;
+    if (index != 0 || !finite(dt) || dt <= 0 || !finite(t0)) return m;
     const double tEnd = t0 + dt * double(ns > 0 ? ns - 1 : 0);
-    std::array<double, 5> f{0.0, d.fractions[0], d.fractions[1], d.fractions[2], 1.0};
     for (std::size_t tr = 0; tr < m.traceCount; ++tr) {
         const double a = top[tr], b = bottom[tr];
         auto* row = m.values.data() + tr * ns;
@@ -378,11 +367,9 @@ SeismicSubIntervalMask seismicMask(const std::vector<double>& top, const std::ve
             ++m.reviewTraceCount;
             continue;
         }
-        const double lo = a + f[index - 1] * (b - a), hi = a + f[index] * (b - a);
         for (std::size_t k = 0; k < ns; ++k) {
             const double t = t0 + dt * double(k);
-            // 半开区间 [lo,hi)：相邻子层段不重叠；最底的 S4 包含底界
-            if (t >= lo && (t < hi || (index == 4 && t <= hi))) { row[k] = 1; ++m.insideCount; }
+            if (t >= a && t <= b) { row[k] = 1; ++m.insideCount; }
         }
         if (a < t0 || b > tEnd) ++m.reviewTraceCount; // 层段部分超出体采样范围
     }
@@ -461,9 +448,32 @@ std::string resultGeometryFingerprint(const StratigraphicScheme& s, const SubInt
         return subIntervalFingerprint(s,id);
     };
     if(!binding.subInterval.empty())return one(binding.subInterval);
-    if(!binding.aggregate || !findInterval(s,binding.interval))return {};
+    const auto* interval = findInterval(s, binding.interval);
+    if (!binding.aggregate || !interval) return {};
+    const bool singleWell = binding.kind == "well_facies" && binding.wellId > 0;
     std::ostringstream text;
-    for(const auto* sub:subIntervalsOf(s,binding.interval))text<<sub->id.value<<':'<<one(sub->id)<<'|';
+    text << "whole-interval-v1|" << interval->id.value << '|' << interval->status
+         << '|' << interval->top.value << '|' << interval->bottom.value;
+    if (!singleWell) {
+        for (const auto& id : {interval->top, interval->bottom}) {
+            const auto* boundary = findBoundary(s, id);
+            text << '|' << (boundary ? boundary->seismicHorizonResourceId : 0);
+        }
+    }
+    if (binding.kind != "seismic_facies") {
+        if (singleWell) text << "|well:" << binding.wellId;
+        std::vector<std::string> ranges;
+        for (const auto& occurrence : s.wellOccurrences) {
+            if (occurrence.interval != interval->id || (singleWell && occurrence.wellId != binding.wellId)) continue;
+            std::ostringstream range;
+            range << occurrence.wellId << '|' << occurrence.depthType
+                  << '|' << occurrence.depthUnit << '|' << (occurrence.status == "pinched_out") << '|' << num(occurrence.top)
+                  << '|' << num(occurrence.bottom);
+            ranges.push_back(range.str());
+        }
+        std::sort(ranges.begin(), ranges.end());
+        for (const auto& range : ranges) text << "|occ:" << range;
+    }
     return fnv(text.str());
 }
 
@@ -511,6 +521,11 @@ LegacyUnitResolution resolveLegacyLabel(const StratigraphicScheme& s, const std:
         if (t && b && t->name == topName && b->name == bottomName) {
             r.interval = iv.id;
             if (index) for (const auto* sub : subIntervalsOf(s, iv.id)) if (sub->index == index) r.subInterval = sub->id;
+            if (index && r.subInterval.empty()) {
+                r.interval = {};
+                r.reason = "历史小层在此修订没有对应层段";
+                return r;
+            }
             r.status = "resolved_candidate";
             r.reason = index ? "显式顶底与子层段序号匹配" : "显式顶底匹配父单元（未指定子层段）";
             return r;

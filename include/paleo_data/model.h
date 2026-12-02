@@ -97,6 +97,7 @@ struct IntervalTrack {
     std::vector<GeologicalInterval> intervals; // 本道各个层段
     std::string sourceFile; // 原始数据文件路径
     std::string sourceSheet; // 原始工作表名
+    bool generatedSeismicSubdivision = false; // Historical automatically subdivided seismic track.
 };
 
 // 一个界面点；markerId 在同一口井的全部 Marker 中唯一。

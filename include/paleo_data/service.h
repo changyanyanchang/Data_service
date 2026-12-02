@@ -471,7 +471,7 @@ public:
     bool readVolume(long long id, SeismicVolume& result, std::string& error) const; // metadata only; traces stays empty
     bool saveVolume(long long id, const SeismicVolume& value, std::string& error); // edits existing registration; never stores amplitudes
     bool readHorizon(long long id, long long offset, int limit, SeismicHorizon& result, std::string& error, bool inheritProjectCoordinates=true) const;
-    // Metadata only: major horizons and scheme-defined S1..S4 edges sampled at
+    // Metadata only: interpreted horizons and adjacent-interval bands sampled at
     // the actual displayed trace columns. No SEG-Y amplitudes or well TD required.
     bool readSectionHorizons(const SectionHorizonQuery& query, SectionHorizonResult& result,
                              std::string& error, const CancelCheck& cancelled={}) const;
@@ -623,21 +623,21 @@ public:
     bool previewStratigraphicImpact(const StratigraphicScheme& candidate, std::vector<SubIntervalId>& subIntervals,
                                     std::vector<SubIntervalResultBinding>& affectedResults,
                                     std::string& error) const;
-    // 导入/建项期：基于工区地震层位 + 时深关系自动建立井震统一地层方案（T70-T72 及四等分小层 T70-T72-S1..S4），
-    // 并同步在井上生成 '地震层位' 与 '地震小层' 分层道（供测井道图显示与下游相预测/编图消费）。
+    // 导入/建项期：基于工区地震层位 + 时深关系自动建立井震统一地层方案（如 T70-T72），
+    // 并同步在井上生成 '地震层位' 分层道（供测井道图显示与下游相预测/编图消费）。
     bool buildSeismicStratigraphicFramework(const SeismicStratigraphyBuildOptions& options,
                                             SeismicStratigraphyBuildReport& report,
                                             std::string& error,
                                             const CancelCheck& cancelled = {});
-    // 按层位/四等分小层读取三维地震变时窗/变深窗数据：每个空间点 (inline, crossline)/(x, y) 具有由顶底层位决定的独立时深范围。
+    // 按完整层段读取三维地震变时窗/变深窗数据：每个空间点 (inline, crossline)/(x, y) 具有由顶底层位决定的独立时深范围。
     bool readSeismicHorizonWindow(const SeismicHorizonWindowQuery& query,
                                   SeismicHorizonWindowResult& result,
                                   std::string& error,
                                   const CancelCheck& cancelled = {}) const;
-    // 列出当前工区可用于单井相分析的地层道目录（包含地震地层道 '地震小层'/'地震层位' 及其他地质分层道 '组'/'段' 等）。
+    // 列出当前工区可用于单井相分析的地层道目录（包含地震地层道 '地震层位' 及其他地质分层道 '组'/'段' 等）。
     bool listAvailableStratigraphicTracks(std::vector<StratigraphicTrackDescriptor>& tracks,
                                           std::string& error) const;
-    // 按层位/小层统一提取单井或多井测井曲线与辅助层段道切片（同时支持地震地层道与其他地质分层道）。
+    // 按层段统一提取单井或多井测井曲线与辅助层段道切片（同时支持地震地层道与其他地质分层道）。
     bool queryWellLogsByStratigraphy(const WellIntervalLogQuery& query,
                                      std::vector<WellStratigraphicLogSlice>& results,
                                      std::string& error) const;

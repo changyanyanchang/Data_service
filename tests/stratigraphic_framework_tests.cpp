@@ -1,4 +1,4 @@
-// 统一地层层段体系契约测试：合成工区 T70/T71/T72 → 2 个父单元 → 8 个子层段。
+// 相邻解释界面的完整层段及其历史兼容性。
 #include "paleo_data/service.h"
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -53,41 +53,14 @@ static void pureModel()
     auto s = synthetic();
     CHECK(s.boundaries.size() == 3);
     CHECK(s.intervals.size() == 2);       // 三个界面 ≠ 三个单元
-    CHECK(s.subIntervals.size() == 8);
-    CHECK(fw::validate(s).empty());
-    CHECK(fw::displayName(s, s.intervals[0].id) == "T70\xE2\x80\x93T71");
-    const auto subs = fw::subIntervalsOf(s, s.intervals[0].id);
-    CHECK(subs.size() == 4);
-    for (int k = 0; k < 4; ++k) CHECK(subs[k]->index == k + 1);
-    CHECK(fw::displayName(s, subs[1]->id) == "T70\xE2\x80\x93T71/S2");
-    // 类型区别：BoundaryId 与 IntervalId 不同类型（编译期）；ID 不是显示名
-    CHECK(s.intervals[0].id.value != "T70" && s.intervals[0].id.value.find("T70") == std::string::npos);
-    // 稳定：重新派生 ID 不变
-    auto again = s; fw::deriveUnits(again);
-    CHECK(again.subIntervals[5].id == s.subIntervals[5].id);
-    // 初始等比、provisional；无重叠无间隙
-    double prevBottom = 1000;
-    for (int k = 0; k < 4; ++k) {
-        auto r = fw::wellRange(s, 1, subs[k]->id);
-        CHECK(r.resolved && r.provisional);
-        CHECK(near(r.top, prevBottom)); CHECK(near(r.bottom - r.top, 25)); prevBottom = r.bottom;
-    }
-    CHECK(near(prevBottom, 1100));
-    // 多井：身份一致、深度各异
-    auto w2 = fw::wellRange(s, 2, subs[1]->id);
-    CHECK(w2.resolved && near(w2.top, 1260) && near(w2.bottom, 1270));
-    // 未钻穿：不补造
-    auto s2 = fw::subIntervalsOf(s, s.intervals[1].id);
-    auto miss = fw::wellRange(s, 2, s2[0]->id);
-    CHECK(!miss.resolved && std::isnan(miss.top));
-    // 解释约束不等厚
-    std::string err;
-    CHECK(fw::setWellInternalBoundaries(s, 1, s.intervals[0].id, {1010, 1060, 1065}, "confirmed", err));
-    auto u = fw::wellRange(s, 1, subs[2]->id);
-    CHECK(u.resolved && !u.provisional && near(u.top, 1060) && near(u.bottom, 1065));
-    CHECK(!fw::setWellInternalBoundaries(s, 1, s.intervals[0].id, {1050, 1040, 1065}, "confirmed", err)); // 逆序
-    CHECK(!fw::setWellInternalBoundaries(s, 1, s.intervals[0].id, {990, 1040, 1065}, "confirmed", err));  // 越界
-    CHECK(fw::validate(s).empty());
+    CHECK(s.subIntervals.empty() && s.divisions.empty() && fw::validate(s).empty());
+    const auto id=s.intervals.front().id;
+    CHECK(fw::displayName(s,id)=="T70–T71");
+    auto again=s;fw::deriveUnits(again);CHECK(again.intervals.front().id==id);
+    const auto first=fw::wellIntervalRange(s,1,id),second=fw::wellIntervalRange(s,2,id);
+    CHECK(first.resolved&&!first.provisional&&first.index==0&&near(first.top,1000)&&near(first.bottom,1100));
+    CHECK(second.resolved&&near(second.top,1250)&&near(second.bottom,1290));
+    CHECK(!fw::wellIntervalRange(s,2,s.intervals[1].id).resolved);
     // 倒置、重叠、尖灭
     auto bad = s; bad.wellOccurrences[0].top = 1200;
     CHECK(fw::hasErrors(fw::validate(bad)));
@@ -95,26 +68,17 @@ static void pureModel()
     bool overlap = false; for (auto& i : fw::validate(ov)) overlap |= i.code == "overlap"; CHECK(overlap);
     auto pinch = s; pinch.wellOccurrences[2].bottom = 1250; pinch.wellOccurrences[2].status = "pinched_out";
     CHECK(!fw::hasErrors(fw::validate(pinch)));
-    CHECK(!fw::wellRange(pinch, 2, subs[0]->id).resolved);
+    CHECK(!fw::wellIntervalRange(pinch, 2, id).resolved);
     auto gap = s; gap.wellOccurrences[1].top = 1105;
     bool g = false; for (auto& i : fw::validate(gap)) g |= i.code == "gap"; CHECK(g);
     gap.wellOccurrences[1].status = "faulted"; g = false; for (auto& i : fw::validate(gap)) g |= i.code == "gap"; CHECK(!g);
     // 顺序冲突 / 同名
     auto dup = synthetic(); dup.boundaries[0].order = 1; CHECK(fw::hasErrors(fw::validate(dup)));
-    // 影响：只改 S2/S3 分界 → 只有 T70–T71 的 S2、S3 受影响
-    auto before = synthetic(); auto after = before;
-    after.divisions[0].fractions = {0.25, 0.6, 0.75}; after.divisions[0].mode = "interpreted";
-    auto hit = fw::impactedSubIntervals(before, after);
-    std::set<int> idx; for (auto& id : hit) { auto* x = fw::findSubInterval(after, id); CHECK(x->interval == after.intervals[0].id); idx.insert(x->index); }
-    CHECK((idx == std::set<int>{2, 3}));
-    CHECK(fw::subIntervalFingerprint(before, before.subIntervals[0].id) == fw::subIntervalFingerprint(after, after.subIntervals[0].id));
-    // 历史标签：单界面不归入 S1
-    auto l1 = fw::resolveLegacyLabel(before, "T70");
-    CHECK(l1.status == "legacy_unresolved" && l1.subInterval.empty());
-    auto l2 = fw::resolveLegacyLabel(before, "T70-T71/S2");
-    CHECK(l2.status == "resolved_candidate" && l2.subInterval == fw::subIntervalsOf(before, before.intervals[0].id)[1]->id);
-    CHECK(fw::resolveLegacyLabel(before, "T70-T72").status == "legacy_unresolved"); // E12 跨两个单元，不相邻
-    CHECK(fw::resolveLegacyLabel(before, "D61").status == "legacy_unresolved");
+    CHECK(fw::resolveLegacyLabel(s,"T70-T71/S2").status=="legacy_unresolved");
+    CHECK(!fw::resolveInterval(s,"T70-T71/S2"));
+    CHECK(fw::resolveLegacyLabel(s,"T70-T72").status=="legacy_unresolved");
+    CHECK(fw::resolveLegacyLabel(s,"D61").status=="legacy_unresolved");
+
 }
 
 static void seismicMask()
@@ -122,21 +86,15 @@ static void seismicMask()
     SubIntervalDivision d;
     // 4 道：正常、倾斜、缺失顶、倒置；时间轴 0..196 ms，dt 4
     std::vector<double> top{100, 60, NAN, 150}, bottom{140, 180, 140, 120};
-    std::size_t total = 0;
-    std::vector<std::uint8_t> owner(4 * 50, 0);
-    for (int n = 1; n <= 4; ++n) {
-        auto m = fw::seismicMask(top, bottom, 0, 4, 50, d, n);
-        CHECK(m.reviewTraceCount == 2);
-        total += m.insideCount;
-        for (std::size_t i = 0; i < m.values.size(); ++i) if (m.values[i] == 1) { CHECK(owner[i] == 0); owner[i] = std::uint8_t(n); }
-        for (std::size_t k = 0; k < 50; ++k) { CHECK(m.values[2 * 50 + k] == 2); CHECK(m.values[3 * 50 + k] == 2); }
-        for (std::size_t k = 0; k < 50; ++k) { const double t = 4.0 * k; if (t < 100 || t > 140) CHECK(m.values[k] == 0); }
+    const auto mask=fw::seismicMask(top,bottom,0,4,50,d,0);
+    CHECK(mask.reviewTraceCount==2 && mask.insideCount==11+31);
+    for (std::size_t k=0;k<50;++k) {
+        CHECK(mask.values[k]==(4*k>=100&&4*k<=140));
+        CHECK(mask.values[50+k]==(4*k>=60&&4*k<=180));
+        CHECK(mask.values[100+k]==2&&mask.values[150+k]==2);
     }
-    // 道 0：100..140 共 11 个样点；道 1：60..180 共 31 个样点；无重叠无遗漏
-    CHECK(total == 11 + 31);
-    // 第二道 S1 = [60,90) 而不是全体固定时间四等分
-    auto s1 = fw::seismicMask(top, bottom, 0, 4, 50, d, 1);
-    CHECK(s1.values[50 + 15] == 1 && s1.values[50 + 23] == 0 && s1.values[50 + 22] == 1);
+    CHECK(fw::seismicMask(top,bottom,0,4,50,d,1).insideCount==0);
+
 }
 
 static void persistence()
@@ -153,34 +111,33 @@ static void persistence()
         CHECK(!ds.commitStratigraphicScheme(bad, {}, committed, issues, err)); // 失败不留半套数据
         CHECK(ds.listStratigraphicSchemes(none, err) && none.empty());
         CHECK(ds.commitStratigraphicScheme(synthetic(), {}, committed, issues, err));
-        CHECK(!committed.revision.empty() && committed.subIntervals.size() == 8);
-        // 成果登记：S2 单井相 + S1 单因素 + 父单元综合 + legacy
-        auto subs = fw::subIntervalsOf(committed, committed.intervals[0].id);
+        CHECK(!committed.revision.empty() && committed.subIntervals.empty());
+        // 成果登记：单井相、单因素、综合与未解析的历史标签。
+
         SubIntervalResultBinding b, out;
-        b.kind = "well_facies"; b.schemeId = committed.id; b.subInterval = subs[1]->id; b.wellId = 1; b.assetRef = "asset:wf1";
+        b.kind = "well_facies"; b.schemeId = committed.id; b.aggregate=true; b.interval=committed.intervals[0].id; b.wellId = 1; b.assetRef = "asset:wf1";
         CHECK(ds.bindSubIntervalResult(b, out, err) && out.interval == committed.intervals[0].id);
-        b.kind = "single_factor"; b.subInterval = subs[0]->id; b.wellId = 0; CHECK(ds.bindSubIntervalResult(b, out, err));
-        b.kind = "map"; b.subInterval = fw::subIntervalsOf(committed, committed.intervals[1].id)[1]->id; CHECK(ds.bindSubIntervalResult(b, out, err));
+        b.kind = "single_factor"; b.interval=committed.intervals[0].id; b.wellId = 0; CHECK(ds.bindSubIntervalResult(b, out, err));
+        b.kind = "map"; b.interval=committed.intervals[1].id; CHECK(ds.bindSubIntervalResult(b, out, err));
         SubIntervalResultBinding agg; agg.kind = "composite"; agg.schemeId = committed.id; agg.interval = committed.intervals[0].id; agg.aggregate = true;
         CHECK(ds.bindSubIntervalResult(agg, out, err));
         SubIntervalResultBinding legacy; legacy.kind = "map"; legacy.schemeId = committed.id; legacy.legacyLabel = "T70";
         CHECK(ds.bindSubIntervalResult(legacy, out, err) && out.status == "legacy_unresolved");
         SubIntervalResultBinding none2; none2.kind = "map"; none2.schemeId = committed.id;
-        CHECK(!ds.bindSubIntervalResult(none2, out, err)); // 新任务必须选有效子层段
+        CHECK(!ds.bindSubIntervalResult(none2, out, err)); // 新任务必须选有效层段
         none2.subInterval.value = "T70"; CHECK(!ds.bindSubIntervalResult(none2, out, err)); // 显示名不是身份
     }
     // 关闭重开：身份不丢
     DataService ds; CHECK(ds.openProject(path, err));
     StratigraphicScheme head; CHECK(ds.readStratigraphicScheme(committed.id, {}, head, err));
     CHECK(head.revision == committed.revision);
-    for (std::size_t k = 0; k < 8; ++k) CHECK(head.subIntervals[k].id == committed.subIntervals[k].id);
-    auto subs = fw::subIntervalsOf(head, head.intervals[0].id);
-    WellSubIntervalRange range; CHECK(ds.readWellSubIntervalRange(head.id, {}, 2, subs[1]->id, range, err) && range.resolved && near(range.top, 1260));
+    CHECK(head.subIntervals.empty() && head.intervals.front().id==committed.intervals.front().id);
+    CHECK(near(fw::wellIntervalRange(head,2,head.intervals.front().id).top,1250));
     // 预演影响
-    auto edit = head; edit.divisions[0].fractions = {0.25, 0.6, 0.75};
+    auto edit=head;edit.wellOccurrences[0].top=990;
     std::vector<SubIntervalId> hit; std::vector<SubIntervalResultBinding> hitResults;
-    CHECK(ds.previewStratigraphicImpact(edit, hit, hitResults, err) && hit.size() == 2);
-    CHECK(hitResults.size() == 2); // S2 单井相 + 父单元综合
+    CHECK(ds.previewStratigraphicImpact(edit, hit, hitResults, err) && hit.empty());
+    CHECK(hitResults.size()==3); // Well, factor and composite use this interval.
     // 版本冲突
     StratigraphicScheme next; std::vector<FrameworkIssue> issues2;
     CHECK(!ds.commitStratigraphicScheme(edit, "stale-revision", next, issues2, err));
@@ -188,12 +145,11 @@ static void persistence()
     std::vector<SubIntervalResultBinding> all; CHECK(ds.listSubIntervalResults(head.id, {}, all, err) && all.size() == 5);
     int stale = 0, current = 0, legacyCount = 0;
     for (auto& b : all) { stale += b.status == "stale"; current += b.status == "current"; legacyCount += b.status == "legacy_unresolved"; }
-    CHECK(stale == 2 && current == 2 && legacyCount == 1); // 无关层段（S1、T71–T72/S2）不清空
-    std::vector<SubIntervalResultBinding> s2; CHECK(ds.listSubIntervalResults(head.id, subs[1]->id, s2, err) && s2.size() == 1);
+    CHECK(stale == 3 && current == 1 && legacyCount == 1); // 另一层段的成果保持当前。
     // 回退：生成新头，内容等于历史修订，不混用
     StratigraphicScheme restored; CHECK(ds.restoreStratigraphicSchemeRevision(head.id, head.revision.value, next.revision.value, restored, err));
-    CHECK(restored.parentRevision == next.revision && near(restored.divisions[0].fractions[1], 0.5));
-    StratigraphicScheme old; CHECK(ds.readStratigraphicScheme(head.id, next.revision.value, old, err) && near(old.divisions[0].fractions[1], 0.6));
+    CHECK(restored.parentRevision == next.revision && near(restored.wellOccurrences[0].top, 1000));
+    StratigraphicScheme old; CHECK(ds.readStratigraphicScheme(head.id, next.revision.value, old, err) && near(old.wellOccurrences[0].top, 990));
     std::vector<StratigraphicSchemeRevisionSummary> revs; CHECK(ds.listStratigraphicSchemeRevisions(head.id, revs, err) && revs.size() == 3);
     std::string invalidated;
     for (const auto& b : all) if (b.kind == "single_factor") invalidated = b.id;
@@ -206,7 +162,7 @@ static void persistence()
     DataService ro; CHECK(ro.openProjectReadOnly(path, err));
     StratigraphicScheme roHead; CHECK(ro.readStratigraphicScheme(head.id, {}, roHead, err));
     CHECK(!ro.commitStratigraphicScheme(roHead, roHead.revision.value, next, issues2, err));
-    SubIntervalResultBinding rb, ro2; rb.kind = "map"; rb.schemeId = head.id; rb.subInterval = subs[0]->id;
+    SubIntervalResultBinding rb, ro2; rb.kind = "map"; rb.schemeId = head.id; rb.aggregate=true;rb.interval=committed.intervals[0].id;
     CHECK(!ro.bindSubIntervalResult(rb, ro2, err));
     CHECK(!ro.invalidateSubIntervalResult(invalidated, err));
     CHECK(ro.listSubIntervalResults(head.id, {}, all, err) && all.size() == 5);
@@ -231,52 +187,35 @@ static void consumerScopedInvalidation()
     CHECK(service.createProject(dir.filePath("consumer-model").toStdString(),"consumer invalidation",error));
     StratigraphicScheme original;std::vector<FrameworkIssue> issues;
     CHECK(service.commitStratigraphicScheme(synthetic(),{},original,issues,error));
-    const auto subs=fw::subIntervalsOf(original,original.intervals.front().id);
-    const auto bind=[&](const std::string& id,const std::string& kind,long long well,int index,const StratigraphicScheme& scheme) {
+    const auto bind=[&](const std::string& id,const std::string& kind,long long well,const StratigraphicScheme& scheme) {
         SubIntervalResultBinding binding,stored;binding.id=id;binding.kind=kind;binding.wellId=well;binding.schemeId=scheme.id;
-        binding.schemeRevision=scheme.revision;binding.subInterval=subs[size_t(index-1)]->id;binding.assetRef="frozen:"+id;
+        binding.schemeRevision=scheme.revision;binding.aggregate=true;binding.interval=scheme.intervals.front().id;binding.assetRef="frozen:"+id;
         CHECK(service.bindSubIntervalResult(binding,stored,error));
     };
-    bind("well-1","well_facies",1,2,original);bind("well-2","well_facies",2,2,original);
-    bind("seismic-2","seismic_facies",0,2,original);bind("seismic-4","seismic_facies",0,4,original);
-    bind("legacy-global","single_factor",0,2,original);
+    bind("well-1","well_facies",1,original);bind("well-2","well_facies",2,original);
+    bind("seismic","seismic_facies",0,original);bind("factor","single_factor",0,original);
     auto other=synthetic();other.id="other-scheme";StratigraphicScheme otherHead;
-    CHECK(service.commitStratigraphicScheme(other,{},otherHead,issues,error));bind("other-result","seismic_facies",0,2,otherHead);
+    CHECK(service.commitStratigraphicScheme(other,{},otherHead,issues,error));bind("other-result","seismic_facies",0,otherHead);
     const auto status=[&](const std::string& scheme,const std::string& id) {
         std::vector<SubIntervalResultBinding> rows;CHECK(service.listSubIntervalResults(scheme,{},rows,error));
         const auto found=std::find_if(rows.begin(),rows.end(),[&](const auto& row){return row.id==id;});
         CHECK(found!=rows.end());return found==rows.end()?std::string():found->status;
     };
     auto changed=original;
-    for(auto& occurrence:changed.wellOccurrences)if(occurrence.wellId==1&&occurrence.interval==changed.intervals.front().id)
-        occurrence.internal[1]=1060;
-    CHECK(fw::wellSubIntervalFingerprint(original,subs[1]->id,1)!=fw::wellSubIntervalFingerprint(changed,subs[1]->id,1));
-    CHECK(fw::wellSubIntervalFingerprint(original,subs[1]->id,2)==fw::wellSubIntervalFingerprint(changed,subs[1]->id,2));
-    CHECK(fw::seismicSubIntervalFingerprint(original,subs[1]->id)==fw::seismicSubIntervalFingerprint(changed,subs[1]->id));
+    changed.wellOccurrences.front().top=990;
     StratigraphicScheme wellHead;CHECK(service.commitStratigraphicScheme(changed,original.revision.value,wellHead,issues,error));
     CHECK(status(original.id,"well-1")=="stale"&&status(original.id,"well-2")=="current");
-    CHECK(status(original.id,"seismic-2")=="current"&&status(original.id,"legacy-global")=="stale");
+    CHECK(status(original.id,"factor")=="stale"&&status(original.id,"seismic")=="current");
     auto rebound=wellHead;
     for(auto& boundary:rebound.boundaries)if(boundary.id==rebound.intervals.front().top)boundary.seismicHorizonResourceId=987;
-    CHECK(fw::subIntervalFingerprint(wellHead,subs[1]->id)==fw::subIntervalFingerprint(rebound,subs[1]->id));
-    CHECK(fw::seismicSubIntervalFingerprint(wellHead,subs[1]->id)!=fw::seismicSubIntervalFingerprint(rebound,subs[1]->id));
     std::vector<SubIntervalId> affected;std::vector<SubIntervalResultBinding> outputs;
-    CHECK(service.previewStratigraphicImpact(rebound,affected,outputs,error));CHECK(affected.size()==4&&outputs.size()==2);
+    CHECK(service.previewStratigraphicImpact(rebound,affected,outputs,error));
+    CHECK(affected.empty()&&outputs.size()==1&&outputs.front().id=="seismic");
     StratigraphicScheme surfaceHead;CHECK(service.commitStratigraphicScheme(rebound,wellHead.revision.value,surfaceHead,issues,error));
-    CHECK(status(original.id,"well-2")=="current"&&status(original.id,"seismic-2")=="stale");
-    CHECK(status(otherHead.id,"other-result")=="current");
-    bind("current-s2","seismic_facies",0,2,surfaceHead);bind("current-s4","seismic_facies",0,4,surfaceHead);
-    bind("explicit-well-1","well_facies",1,2,surfaceHead);
-    auto divided=surfaceHead;divided.divisions.front().fractions={.25,.6,.75};
-    StratigraphicScheme divisionHead;CHECK(service.commitStratigraphicScheme(divided,surfaceHead.revision.value,divisionHead,issues,error));
-    CHECK(status(original.id,"current-s2")=="stale"&&status(original.id,"current-s4")=="current");
-    CHECK(status(original.id,"explicit-well-1")=="current"); // its explicit MD edge overrides the changed fraction.
-    StratigraphicScheme historical;CHECK(service.readStratigraphicScheme(original.id,original.revision.value,historical,error));
-    CHECK(fw::wellSubIntervalFingerprint(original,subs[1]->id,1)==fw::wellSubIntervalFingerprint(historical,subs[1]->id,1));
-    CHECK(fw::seismicSubIntervalFingerprint(original,subs[1]->id)==fw::seismicSubIntervalFingerprint(historical,subs[1]->id));
     service.closeProject();CHECK(service.openProjectReadOnly(dir.filePath("consumer-model").toStdString(),error));
-    CHECK(status(original.id,"current-s2")=="stale"&&status(original.id,"well-2")=="stale");
-    CHECK(status(original.id,"current-s4")=="current"&&status(otherHead.id,"other-result")=="current");
+    CHECK(status(original.id,"seismic")=="stale"&&status(original.id,"well-2")=="current");
+    CHECK(status(otherHead.id,"other-result")=="current");
+
 }
 
 static void writeSegyFixture(const QString& path)
@@ -434,17 +373,17 @@ static void seismicStratigraphyAndQueryApis()
                                 parsed, srcId, err);
     CHECK(imported);if(!imported){std::cerr<<"framework fixture import: "<<err<<"\n";return;}
 
-    // 2. 调用 buildSeismicStratigraphicFramework 自动建立井震统一地层方案与四等分小层
+    // 2. 调用 buildSeismicStratigraphicFramework 建立完整井震地层方案
     SeismicStratigraphyBuildOptions buildOpts;
     SeismicStratigraphyBuildReport buildRep;
     CHECK(ds.buildSeismicStratigraphicFramework(buildOpts, buildRep, err));
     CHECK(buildRep.horizonCount == 3);
     CHECK((buildRep.orderedHorizonNames == std::vector<std::string>{"T70", "T72", "T80"}));
     CHECK(buildRep.intervalCount == 2);
-    CHECK(buildRep.subIntervalCount == 8);
+    CHECK(buildRep.subIntervalCount == 0);
     CHECK(buildRep.matchedWellCount == 1);
 
-    // 验证井上已生成 '地震层位'（T70-T72, T72-T80）与 '地震小层'（T70-T72-S1..S4, T72-T80-S1..S4）
+    // 验证井上已生成 '地震层位'（T70-T72, T72-T80）
     std::vector<WellSummary> wells;
     CHECK(ds.listWells(wells, err) && wells.size() == 1);
     const long long wellId = wells.front().id;
@@ -461,39 +400,33 @@ static void seismicStratigraphyAndQueryApis()
             CHECK(near(trk.value.intervals[0].bottomDepth, 1820.0));
         } else if (trk.value.trackName == "地震小层") {
             foundSeismicSubTrack = true;
-            CHECK(trk.value.intervals.size() == 8);
-            // T70-T72 (1580..1820 m, 厚 240 m) 四等分每小层 60 m：S1=1580..1640, S2=1640..1700
-            CHECK(trk.value.intervals[0].intervalName == "T70-T72-S1");
-            CHECK(near(trk.value.intervals[0].topDepth, 1580.0) && near(trk.value.intervals[0].bottomDepth, 1640.0));
-            CHECK(trk.value.intervals[1].intervalName == "T70-T72-S2");
-            CHECK(near(trk.value.intervals[1].topDepth, 1640.0) && near(trk.value.intervals[1].bottomDepth, 1700.0));
         }
     }
-    CHECK(foundSeismicIvTrack && foundSeismicSubTrack);
+    CHECK(foundSeismicIvTrack && !foundSeismicSubTrack);
 
-    // 3. 验证 listAvailableStratigraphicTracks 与 queryWellLogsByStratigraphy（双轨：地震小层道 + 常规地质分层道）
+    // 3. 验证 listAvailableStratigraphicTracks 与 queryWellLogsByStratigraphy（地震层段与常规地质分层道）
     std::vector<StratigraphicTrackDescriptor> availTracks;
     CHECK(ds.listAvailableStratigraphicTracks(availTracks, err));
     CHECK(availTracks.size() >= 3);
 
-    // 3a. 查询地震小层 T70-T72-S2（1640..1700 m）
+    // 3a. 查询完整层段 T70-T72（1580..1820 m）
     StratigraphicScheme builtScheme;CHECK(ds.readStratigraphicScheme(buildRep.schemeId,buildRep.revision.value,builtScheme,err));
-    const auto* selectedSub=fw::resolveSubInterval(builtScheme,"T70-T72-S2");CHECK(selectedSub);if(!selectedSub)return;
+    const auto* interval=fw::resolveInterval(builtScheme,"T70-T72");CHECK(interval);if(!interval)return;
     WellIntervalLogQuery logQ;
     logQ.stratigraphy.source = StratigraphicTrackSource::SeismicFramework;
-    logQ.stratigraphy.subIntervalId = selectedSub->id;
+    logQ.stratigraphy.intervalId=interval->id;
     logQ.curveNames = {"GR", "DT"};
     logQ.normalizedSampleCount = 16;
     std::vector<WellStratigraphicLogSlice> logSlices;
     CHECK(ds.queryWellLogsByStratigraphy(logQ, logSlices, err) && logSlices.size() == 1);
     CHECK(logSlices[0].resolved);
-    CHECK(logSlices[0].unitName == "T70-T72-S2");
-    CHECK(near(logSlices[0].topDepth, 1640.0) && near(logSlices[0].bottomDepth, 1700.0));
-    CHECK(near(logSlices[0].topTimeMs, 1070.0) && near(logSlices[0].bottomTimeMs, 1100.0));
+    CHECK(logSlices[0].unitName == "T70-T72");
+    CHECK(near(logSlices[0].topDepth, 1580.0) && near(logSlices[0].bottomDepth, 1820.0));
+    CHECK(near(logSlices[0].topTimeMs, 1040.0) && near(logSlices[0].bottomTimeMs, 1160.0));
     CHECK(logSlices[0].featureTable.columns.size() == 2);
     CHECK(!logSlices[0].featureTable.depths.empty());
-    CHECK(near(logSlices[0].featureTable.depths.front(), 1640.0));
-    CHECK(near(logSlices[0].featureTable.depths.back(), 1698.0));
+    CHECK(near(logSlices[0].featureTable.depths.front(), 1580.0));
+    CHECK(near(logSlices[0].featureTable.depths.back(), 1820.0));
     CHECK(logSlices[0].normalizedFeatureTable.depths.size() == 16);
 
     // 3b. 查询其他地层道：段 / 文三段（1560..1840 m）
@@ -511,7 +444,7 @@ static void seismicStratigraphyAndQueryApis()
     // 4. 验证 readSeismicHorizonWindow：每个空间点具有不同的时间窗与深度窗
     SeismicHorizonWindowQuery winQ;
     winQ.undeclaredTimeUnit="ms";winQ.undeclaredTimeType="TWT";
-    winQ.target.subIntervalId = selectedSub->id; // S2 = [0.25, 0.50], actual persisted ID.
+    winQ.target.intervalId=interval->id;
     winQ.domainKind = HorizonSpatialDomainKind::FullHorizonGrid;
     winQ.sampleMode = HorizonWindowSampleMode::ResampledFixedCount;
     winQ.resampledSampleCount = 12;
@@ -524,10 +457,10 @@ static void seismicStratigraphyAndQueryApis()
     CHECK(winRes.validTraceCount == 4);
     CHECK(winRes.traces.size() == 4);
     CHECK(winRes.amplitudes.size() == 4 * 12);
-    // 点 0 (IL=100, XL=200): T70=1040, T72=1160 -> S2=[1070, 1100] ms -> 深度 [1640, 1700] m
-    // 点 3 (IL=102, XL=202): T70=1064, T72=1184 -> S2=[1094, 1124] ms -> 深度 [1688, 1748] m
-    CHECK(near(winRes.traces[0].windowTopTimeMs, 1070.0) && near(winRes.traces[0].windowBottomTimeMs, 1100.0));
-    CHECK(near(winRes.traces[3].windowTopTimeMs, 1094.0) && near(winRes.traces[3].windowBottomTimeMs, 1124.0));
+    // 点 0 (IL=100, XL=200): T70=1040, T72=1160 ms
+    // 点 3 (IL=102, XL=202): T70=1064, T72=1184 ms
+    CHECK(near(winRes.traces[0].windowTopTimeMs, 1040.0) && near(winRes.traces[0].windowBottomTimeMs, 1160.0));
+    CHECK(near(winRes.traces[3].windowTopTimeMs, 1064.0) && near(winRes.traces[3].windowBottomTimeMs, 1184.0));
     CHECK(winRes.traces[0].windowTopDepthM < winRes.traces[3].windowTopDepthM);
     CHECK(std::isfinite(winRes.traces[0].rmsAmplitude) && winRes.traces[0].rmsAmplitude > 0.0f);
 }
@@ -580,6 +513,12 @@ static void strictSelectionAndBudgets()
     CHECK(ds.buildSeismicStratigraphicFramework(options,a,error));CHECK(a.matchedWellCount==1);
     std::vector<DataEntry> afterA;CHECK(ds.listData("intervals",wellId,afterA,error));
     for(const auto& original:before)CHECK(std::any_of(afterA.begin(),afterA.end(),[&](const auto& entry){return entry.id==original.id;}));
+    std::vector<StratigraphicTrackDescriptor> available;
+    CHECK(ds.listAvailableStratigraphicTracks(available,error));
+    CHECK(std::any_of(available.begin(),available.end(),[](const auto& track){
+        return track.source==StratigraphicTrackSource::WellIntervalTrack && track.trackName=="地震小层" &&
+            std::find(track.unitNames.begin(),track.unitNames.end(),"USER")!=track.unitNames.end();
+    }));
     options.schemeId="scheme-B";CHECK(ds.buildSeismicStratigraphicFramework(options,b,error));
     std::vector<DataEntry> afterB;CHECK(ds.listData("intervals",wellId,afterB,error));
     for(const auto& original:afterA)CHECK(std::any_of(afterB.begin(),afterB.end(),[&](const auto& entry){return entry.id==original.id;}));
@@ -639,22 +578,19 @@ static void strictSelectionAndBudgets()
     query.stratigraphy.source=StratigraphicTrackSource::SeismicFramework;query.stratigraphy.revision="missing-revision";
     CHECK(!ds.queryWellLogsByStratigraphy(query,results,error));CHECK(results.empty());
     query.stratigraphy.revision=a.revision.value;
-    const auto* actualSub=fw::resolveSubInterval(old,"T1-T2-S1");CHECK(actualSub);if(!actualSub)return;
-    const auto subDisplay=fw::displayName(old,actualSub->id),parentDisplay=fw::displayName(old,actualSub->interval);
-    CHECK(subDisplay!=actualSub->id.value&&parentDisplay!=actualSub->interval.value);
-    query.stratigraphy.subIntervalId={subDisplay};
-    CHECK(!ds.queryWellLogsByStratigraphy(query,results,error)&&results.empty()); // a different display form is not a typed ID.
-    query.stratigraphy.subIntervalId={"missing-subinterval"};query.stratigraphy.intervalId=actualSub->interval;
-    CHECK(!ds.queryWellLogsByStratigraphy(query,results,error)&&results.empty()); // no invalid-sub -> valid-parent fallback.
-    query.stratigraphy.subIntervalId=actualSub->id;query.stratigraphy.intervalId={"conflicting-parent"};
+    const auto& interval=old.intervals.front();
+    query.stratigraphy.subIntervalId={"historical-child"};query.stratigraphy.intervalId=interval.id;
     CHECK(!ds.queryWellLogsByStratigraphy(query,results,error)&&results.empty());
-    query.stratigraphy.subIntervalId={};query.stratigraphy.intervalId={parentDisplay};
+    query.stratigraphy.subIntervalId={};query.stratigraphy.intervalId={fw::displayName(old,interval.id)};
     CHECK(!ds.queryWellLogsByStratigraphy(query,results,error)&&results.empty());
-    query.stratigraphy.subIntervalId=actualSub->id;query.stratigraphy.intervalId=actualSub->interval;
+    query.stratigraphy.intervalId=interval.id;query.stratigraphy.unitName="T1-T2-S1";
+    CHECK(!ds.queryWellLogsByStratigraphy(query,results,error)&&results.empty());
+    query.stratigraphy.unitName.clear();
     CHECK(ds.queryWellLogsByStratigraphy(query,results,error)&&results.size()==1);
-    CHECK(results.front().resolved&&near(results.front().topDepth,112.5)&&near(results.front().bottomDepth,118.75));CHECK(results.front().schemeRevision==a.revision.value);
-    query.stratigraphy.subIntervalId={};query.stratigraphy.intervalId={};
-    CHECK(ds.queryWellLogsByStratigraphy(query,results,error)&&results.front().resolved); // unambiguous display-name compatibility.
+    CHECK(results.front().resolved&&near(results.front().topDepth,112.5)&&near(results.front().bottomDepth,137.5));
+    CHECK(results.front().schemeRevision==a.revision.value);
+    query.stratigraphy.intervalId={};query.stratigraphy.unitName="T1-T2";
+    CHECK(ds.queryWellLogsByStratigraphy(query,results,error)&&results.front().resolved);
     StratigraphicScheme ambiguous;ambiguous.id="scheme-label-ambiguity";
     for(const auto& [name,order]:{std::pair{"A",1},std::pair{"B-C",2},std::pair{"A-B",3},std::pair{"C",4}}) {
         StratigraphicBoundary boundary;boundary.name=name;boundary.order=order;ambiguous.boundaries.push_back(boundary);
@@ -979,22 +915,20 @@ static void refreshKeepsUnmodifiedGeneratedIds()
     const auto sheetOf=[&](long long id){return jsonObject(scalar("SELECT sheet FROM tracks WHERE id="+QString::number(id)).toString());};
     SeismicStratigraphyBuildOptions options;options.schemeId="S";SeismicStratigraphyBuildReport first;
     CHECK(ds.buildSeismicStratigraphicFramework(options,first,error));
-    const auto tracks=generatedTracks();CHECK(tracks.size()==2);CHECK(tracks[0].second=="地震层位"&&tracks[1].second=="地震小层");
+    const auto tracks=generatedTracks();CHECK(tracks.size()==1);CHECK(tracks[0].second=="地震层位");
     const auto markers=markerIds();CHECK(markers.size()==1);
     const auto markerRevision=[&]{return jsonObject(scalar("SELECT payload FROM well_objects WHERE id="+QString::number(markers.front())).toString()).value("generated").toObject().value("schemeRevision").toString();};
-    const auto horizonTrack=tracks[0].first,subTrack=tracks[1].first;
+    const auto horizonTrack=tracks[0].first;
     CHECK(sheetOf(horizonTrack).value("schemeRevision").toString().toStdString()==first.revision.value);
 
     options.refreshMaterializedTracks=true;SeismicStratigraphyBuildReport second;
     CHECK(ds.buildSeismicStratigraphicFramework(options,second,error));
-    CHECK(second.revision!=first.revision);CHECK(second.refreshedTrackCount==2);
+    CHECK(second.revision!=first.revision);CHECK(second.refreshedTrackCount==1);
     CHECK(generatedTracks()==tracks);CHECK(markerIds()==markers);          // id 不变、不积累
-    const auto horizonSheet=sheetOf(horizonTrack),subSheet=sheetOf(subTrack);
+    const auto horizonSheet=sheetOf(horizonTrack);
     CHECK(horizonSheet.value("schemeRevision").toString().toStdString()==second.revision.value);
-    CHECK(subSheet.value("schemeRevision").toString().toStdString()==second.revision.value);
     // 物化后的修订计数与行数写进 sheet：之后任何改动都会让二者对不上。
     CHECK(horizonSheet.value("intervalCount").toInt()==1&&horizonSheet.value("materializedRevision").toInt()==int(revisionOf(horizonTrack)));
-    CHECK(subSheet.value("intervalCount").toInt()==4&&subSheet.value("materializedRevision").toInt()==int(revisionOf(subTrack)));
 
     // 原地刷新在写 sheet 时失败：删除/重建行与 sheet 更新必须整体回滚，不能留半套新修订。
     {
@@ -1003,37 +937,35 @@ static void refreshKeepsUnmodifiedGeneratedIds()
         SeismicStratigraphyBuildReport failed;
         CHECK(!ds.buildSeismicStratigraphicFramework(options,failed,error));CHECK(failed.schemeId.empty()&&failed.revision.empty());
         CHECK(sheetOf(horizonTrack).value("schemeRevision").toString().toStdString()==second.revision.value);
-        CHECK(sheetOf(subTrack).value("schemeRevision").toString().toStdString()==second.revision.value);
         CHECK(generatedTracks()==tracks);CHECK(markerIds()==markers);
         CHECK(scalar("SELECT COUNT(*) FROM intervals WHERE track_id="+QString::number(horizonTrack)).toInt()==1);
         CHECK(fault.exec("DROP TRIGGER reject_framework_refresh"));fault.finish();
     }
 
     // 用户改过的生成道不动：直接改一行（修订计数 +1）后重建，旧道原样保留并进报告。
-    CHECK(exec("UPDATE intervals SET top=top+0.5 WHERE track_id="+QString::number(subTrack)));
-    const auto editedTop=scalar("SELECT top FROM intervals WHERE track_id="+QString::number(subTrack)+" ORDER BY ordinal LIMIT 1").toDouble();
+    CHECK(exec("UPDATE intervals SET top=top+0.5 WHERE track_id="+QString::number(horizonTrack)));
+    const auto editedTop=scalar("SELECT top FROM intervals WHERE track_id="+QString::number(horizonTrack)+" ORDER BY ordinal LIMIT 1").toDouble();
     SeismicStratigraphyBuildReport third;
     CHECK(ds.buildSeismicStratigraphicFramework(options,third,error));
     CHECK(generatedTracks()==tracks);CHECK(markerIds()==markers);
     CHECK(sheetOf(horizonTrack).value("schemeRevision").toString().toStdString()==second.revision.value);
-    CHECK(sheetOf(subTrack).value("schemeRevision").toString().toStdString()==second.revision.value);
     CHECK(markerRevision().toStdString()==second.revision.value);
-    CHECK(scalar("SELECT top FROM intervals WHERE track_id="+QString::number(subTrack)+" ORDER BY ordinal LIMIT 1").toDouble()==editedTop);
+    CHECK(scalar("SELECT top FROM intervals WHERE track_id="+QString::number(horizonTrack)+" ORDER BY ordinal LIMIT 1").toDouble()==editedTop);
     CHECK(third.refreshedTrackCount==0);
     bool kept=false;for(const auto& w:third.warnings)kept|=w.find("已被修改")!=std::string::npos;CHECK(kept);
 
     // 默认选项仍是既有口径：旧修订生成道一律保留（会积累）。
     options.refreshMaterializedTracks=false;SeismicStratigraphyBuildReport fourth;
     CHECK(ds.buildSeismicStratigraphicFramework(options,fourth,error));
-    CHECK(generatedTracks().size()==4);CHECK(markerIds().size()==2);
+    CHECK(generatedTracks().size()==2);CHECK(markerIds().size()==2);
 
     // 井不再能关联层位（时深表删除）：未修改的生成道移除，改过的道与标志层保留。
     std::vector<DataEntry> tables;CHECK(ds.listData("time_depth",wellId,tables,error)&&tables.size()==1);
     CHECK(ds.deleteData("time_depth",tables.front().id,error));
     options.refreshMaterializedTracks=true;SeismicStratigraphyBuildReport fifth;
     CHECK(ds.buildSeismicStratigraphicFramework(options,fifth,error));
-    const auto remaining=generatedTracks();CHECK(remaining.size()==1&&remaining.front().first==subTrack);CHECK(markerIds().size()==1);
-    kept=false;for(const auto& w:fifth.warnings)kept|=w.find("地震小层")!=std::string::npos;CHECK(kept);
+    const auto remaining=generatedTracks();CHECK(remaining.size()==1&&remaining.front().first==horizonTrack);CHECK(markerIds().size()==1);
+    kept=false;for(const auto& w:fifth.warnings)kept|=w.find("已被修改")!=std::string::npos;CHECK(kept);
     // 外部先删掉生成道、只剩标志层时，后续刷新也必须清掉孤儿标志层。
     CHECK(exec("DELETE FROM tracks WHERE well_id="+QString::number(wellId)+" AND source_id IS NULL"));
     SeismicStratigraphyBuildReport sixth;
@@ -1064,10 +996,33 @@ static void timeDepthBacktracksBecomeReviewIssues()
     int after=0;for(const auto& i:issues)if(i.code=="TIME_DEPTH_ORDER_REVIEW"&&i.message.find("时间随深度回落")!=std::string::npos)++after;
     CHECK(after==1); // 单调表不产生该问题
 }
+// Optional read-only regression for imported workspaces retaining historical tracks.
+static void importedWorkspaceTracks(const QString& project) {
+    if (project.isEmpty()) return;
+    DataService service;std::string error;
+    CHECK(service.openProjectReadOnly(QDir(project).filePath("artifacts/metadata/area-model").toUtf8().toStdString(),error));
+    std::vector<DataEntry> entries;CHECK(service.listData("intervals",0,entries,error));
+    long long well=0;
+    for (const auto& entry : entries) {
+        if (entry.name!="地震小层") continue;
+        IntervalTrack track;
+        CHECK(service.readIntervalTrackInfo(entry.id,track,error));
+        if (track.generatedSeismicSubdivision) { well=entry.wellId;break; }
+    }
+    CHECK(well>0);if (!well) return;
+    WellPlotOptions options;options.includeLogs=false;options.includeMarkers=false;options.includePhotos=false;
+    WellPlotData plot;CHECK(service.readWellPlotData(well,options,plot,error));
+    CHECK(std::none_of(plot.intervals.begin(),plot.intervals.end(),[](const auto& track){return track.value.generatedSeismicSubdivision;}));
+    CHECK(std::any_of(plot.intervals.begin(),plot.intervals.end(),[](const auto& track){return track.value.trackType=="地震层位";}));
+    std::vector<StratigraphicTrackDescriptor> tracks;CHECK(service.listAvailableStratigraphicTracks(tracks,error));
+    CHECK(std::none_of(tracks.begin(),tracks.end(),[](const auto& t){return t.trackType=="seismic_subinterval";}));
+    std::cout<<"Read-only HY overlay checked for model well "<<well<<"\n";
+}
 
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
+    importedWorkspaceTracks(qEnvironmentVariable("PALEO_DEVIATED_SECTION_PROJECT"));
     pureModel(); seismicMask(); persistence(); legacyProjectWithoutFramework();
     consumerScopedInvalidation();
     seismicStratigraphyAndQueryApis();

@@ -108,16 +108,16 @@ struct SeismicStatistics {
     double mean = Missing, rms = Missing; // 忽略NaN；全缺失时保持NaN。
 };
 
-// 地震层位/小层定位器：支持按四等分小层（T70-T72-S1..S4）、父层位（T70-T72）或直接指定顶底层位资源 ID。
+// 地震层段定位器：按顶底层段（T70-T72）或明确的顶底层位资源 ID 定位。
 struct SeismicStratigraphicTarget {
     std::string schemeId;          // 空可尝试默认方案；显式方案/修订或强类型 ID 解析失败即报错，不回退。
     std::string revision;          // 空表示读取当前头修订
-    SubIntervalId subIntervalId;   // 精确小层 ID；可读名称填 unitName，不将显示名当作 ID。
+    SubIntervalId subIntervalId;   // 历史字段；新查询须留空。
     IntervalId intervalId;         // 精确父单元 ID；与 subIntervalId 同传时必须一致。
-    std::string unitName;          // 可读名称（如 "T70-T72-S1" 或 "T70-T72"）
+    std::string unitName;          // 可读名称（如 "T70-T72"）
     long long topHorizonId = 0;    // 直接指定顶/底资源；与显式方案共用时须匹配该修订的关联。
     long long bottomHorizonId = 0;
-    int subIndex = 0;              // 0=整层段；1..4=四等分中的第 k 个小层
+    int subIndex = 0;              // 0=完整层段；历史四等分选择不能用于新查询
 };
 
 // 逐道变深度/变时窗采样输出模式：
@@ -144,7 +144,7 @@ struct SeismicTimeDepthBinding { long long wellId = 0, timeDepthId = 0; };
 struct SeismicHorizonWindowQuery {
     std::string undeclaredTimeUnit, undeclaredTimeType; // explicit convention for undeclared sources only
     long long volumeId = 0;                  // 地震体 ID（0 表示自动选用工区主三维地震体）
-    SeismicStratigraphicTarget target;       // 目标小层（如 T70-T72-S1）或父层位（T70-T72）
+    SeismicStratigraphicTarget target;       // 由顶底界面定义的完整层段（T70-T72）
     HorizonSpatialDomainKind domainKind = HorizonSpatialDomainKind::FullHorizonGrid;
 
     // 空间范围控制：
@@ -175,11 +175,11 @@ struct TraceHorizonWindowMeta {
     int crosslineNumber = 0;
     double x = Missing, y = Missing;
 
-    // 该点由层位面 + 四等分比例算出的精确时间窗口（每道不同）：
+    // 该点由顶底层位面确定的精确时间窗口（每道不同）：
     double parentTopTimeMs = Missing;        // 父层位顶界时间（如 T70 在该点的时间）
     double parentBottomTimeMs = Missing;     // 父层位底界时间（如 T72 在该点的时间）
-    double windowTopTimeMs = Missing;        // 当前小层（如 S1）在该点的顶界时间
-    double windowBottomTimeMs = Missing;     // 当前小层（如 S1）在该点的底界时间
+    double windowTopTimeMs = Missing;        // 完整层段在该点的顶界时间
+    double windowBottomTimeMs = Missing;     // 完整层段在该点的底界时间
 
     // 经工区时深关系换算的该点深度范围（每道不同）：
     double windowTopDepthM = Missing;
@@ -211,7 +211,7 @@ struct SeismicHorizonWindowResult {
     InterpretationRevisionId schemeRevision;
     IntervalId intervalId;
     SubIntervalId subIntervalId;
-    std::string unitDisplayName;             // 如 "T70-T72-S1"
+    std::string unitDisplayName;             // 如 "T70-T72"
     int subIndex = 0;                        // 1..4（或 0 表示整层）
     double fractionTop = 0.0, fractionBottom = 1.0; // 如 S1 为 [0.0, 0.25]
 

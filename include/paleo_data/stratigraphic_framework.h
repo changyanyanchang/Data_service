@@ -1,8 +1,8 @@
 #pragma once
 // 统一地层层段体系：界面（Boundary）≠ 地层单元。
 // 相邻两个有序界面构成一个父层间单元（Interval，如 T70–T71）；
-// 每个父单元恰有四个有序、有厚度的子层段 S1–S4（默认顶→底编号）。
-// 所有分析与成果归属于稳定 SubIntervalId；显示名不作主键。
+// 当前分析与成果使用相邻真实界面之间的完整 IntervalId。
+// SubIntervalId 用于读取历史修订及其已登记成果。
 // E12/E3/E4 等地层对比算法区段与 L3/L4 旋回只是算法内部/参考证据，
 // 不是本体系的单元身份（见 docs/STRATIGRAPHIC_FRAMEWORK.md）。
 #include "model.h"
@@ -28,7 +28,7 @@ using IntervalId = StrongId<struct IntervalIdTag>;
 using SubIntervalId = StrongId<struct SubIntervalIdTag>;
 using InterpretationRevisionId = StrongId<struct InterpretationRevisionIdTag>;
 
-constexpr int SubIntervalCount = 4;
+constexpr int SubIntervalCount = 4; // Historical schema only.
 
 // 层序界面：地震时间面、井中深度点、对比线或确认界面。没有厚度。
 struct StratigraphicBoundary {
@@ -147,14 +147,14 @@ struct LegacyUnitResolution {
     std::string reason;
 };
 
-// 导入/建项期：由地震层位 + 时深关系自动建立井震统一地层框架与四等分小层（T70-T72 / T70-T72-S1..S4）。
+// 导入/建项期：由地震层位 + 时深关系建立井震统一地层框架（T70-T72）。
 struct SeismicStratigraphyBuildOptions {
     std::string schemeId = "default";
-    std::string schemeName = "地震层序地层方案（四等分小层）";
+    std::string schemeName = "地震层序地层方案";
     double searchRadiusMeters = 500.0; // 井轨迹/井口匹配层位网格的最大搜索半径（m）
-    int subIntervalCount = SubIntervalCount; // 默认 4（S1..S4 四等分）
+    int subIntervalCount = 0; // 保留旧接口字段；新修订仅生成相邻界面之间的层段。
     bool autoDetectTimeSign = true;    // 自动识别负 TWT（如 Petrel checkshot 海拔以下为负）并转为正双程时
-    bool materializeWellTracks = true; // 同步在井上生成 '地震层位' 与 '地震小层' 分层道及 '地震层位标志层'
+    bool materializeWellTracks = true; // 同步生成地震层段道与层位标志层
     bool overwriteExistingTracks = true; // 发布本方案新修订的物化道；旧修订/用户道保留。false则保留已有本方案物化道。
     // true：同井同方案此前物化、且物化后未被修改的生成道原地刷新（道与标志层对象 id 不变，
     // sheet/属性指向新修订），不再随每次重建积累重复道；被修改过的旧道原样保留并写入
@@ -168,7 +168,7 @@ struct SeismicStratigraphyBuildReport {
     InterpretationRevisionId revision;
     int horizonCount = 0;       // 参与排序建模的地震层位数（如 T30..Tg 共 14 个）
     int intervalCount = 0;      // 相邻层位构成的父层位单元数（如 T70-T72 等）
-    int subIntervalCount = 0;   // 细化生成的四等分小层总数（intervalCount * 4）
+    int subIntervalCount = 0;   // 历史字段，新方案为零
     int matchedWellCount = 0;   // 成功通过时深表关联并生成层位/小层的井数
     int skippedWellCount = 0;   // 缺少时深表或不在层位覆盖范围内的井数
     long long tdPointsDropped = 0;      // 各井时深表归一化时被剔除的点数（基准面以上或时间随深度回落）
@@ -180,7 +180,7 @@ struct SeismicStratigraphyBuildReport {
 
 // 测井地层道来源类型：统一支持地震派生小层/层位道与常规地质分层道。
 enum class StratigraphicTrackSource {
-    SeismicFramework,   // 地震层位/小层体系（StratigraphicScheme: T70-T72 或 T70-T72-S1..S4）
+    SeismicFramework,   // 完整地震层段（如 T70-T72）
     WellIntervalTrack   // 井内分层道（tracks 表：'地震小层'、'地震层位'、'组'、'段' 或其他地层道）
 };
 
@@ -197,10 +197,10 @@ struct WellStratigraphicSelector {
     StratigraphicTrackSource source = StratigraphicTrackSource::SeismicFramework;
     std::string schemeId = "default";
     std::string revision;       // 空表示当前头修订
-    SubIntervalId subIntervalId;// 已保存方案的小层稳定 ID；显示名请用 unitName。
+    SubIntervalId subIntervalId;// 历史字段；新的 SeismicFramework 查询须留空。
     IntervalId intervalId;      // 已保存方案的父层稳定 ID；与 subIntervalId 同填时须为其父层。
     std::string trackName;      // WellIntervalTrack 时的分层道名（如 "段"、"组"、"地震小层"）；空则匹配任意道
-    std::string unitName;       // 层位/小层显示名（如 "T70-T72-S1"、"T70-T72"、"文昌组"、"文三段"）
+    std::string unitName;       // 层段显示名（如 "T70-T72"、"文昌组"、"文三段"）
     long long trackId = 0;      // WellIntervalTrack 的精确道 ID；0 仅允许无歧义的名称查询。
     long long intervalRecordId = 0; // 同一道可有同名单元，指定记录 ID 可消除歧义。
 };
@@ -256,8 +256,8 @@ struct WellStratigraphicLogSlice {
     double wellheadX = Missing, wellheadY = Missing;
 
     // 命中的地层/小层范围信息
-    std::string unitId;         // 如 "T70-T72-S1"
-    std::string unitName;       // 如 "T70-T72-S1" 或 "文三段"
+    std::string unitId;         // 如 "T70-T72"
+    std::string unitName;       // 如 "T70-T72" 或 "文三段"
     std::string trackName;      // 来源道名称（如 "地震小层"、"段"）
     std::string depthType, depthUnit; // 未确认时保持未知；不得自动补成 MD/m。
     double topDepth = Missing, bottomDepth = Missing;
@@ -278,7 +278,7 @@ struct WellStratigraphicLogSlice {
 };
 
 namespace framework {
-// 由有序界面派生相邻父单元及其四个子层段；复用已有同顶底的单元 ID。
+// 由有序界面派生相邻层段；复用已有同顶底的单元 ID。
 // 不把 N 个界面当 N 个单元：N 个有效界面恰得 N-1 个父单元。
 void deriveUnits(StratigraphicScheme& scheme, const std::string& idSeed = {});
 std::vector<FrameworkIssue> validate(const StratigraphicScheme& scheme);
@@ -287,19 +287,21 @@ std::vector<const StratigraphicSubInterval*> subIntervalsOf(const StratigraphicS
 const StratigraphicSubInterval* findSubInterval(const StratigraphicScheme& scheme, const SubIntervalId& id);
 const StratigraphicInterval* findInterval(const StratigraphicScheme& scheme, const IntervalId& id);
 const StratigraphicBoundary* findBoundary(const StratigraphicScheme& scheme, const BoundaryId& id);
-// 兼容稳定 ID 与人类可读层位名（如 "T70-T72-S1"、"T70–T72/S1"、"T70-T72"）：
+// 兼容稳定 ID 与人类可读层位名（如 "T70-T72"；历史子层查找按保存的身份解析）：
 const StratigraphicInterval* resolveInterval(const StratigraphicScheme& scheme, const std::string& idOrName);
 const StratigraphicSubInterval* resolveSubInterval(const StratigraphicScheme& scheme, const std::string& idOrName);
 std::string displayName(const StratigraphicScheme& scheme, const IntervalId& id);
 std::string displayName(const StratigraphicScheme& scheme, const SubIntervalId& id);
+WellSubIntervalRange wellIntervalRange(const StratigraphicScheme& scheme, long long wellId, const IntervalId& interval,
+                                       const std::string& occurrenceId = {});
 WellSubIntervalRange wellRange(const StratigraphicScheme& scheme, long long wellId, const SubIntervalId& id);
 // Multiple occurrences require an exact durable ID. Missing/foreign/duplicate IDs never fall back to a first range.
 WellSubIntervalRange wellRangeForOccurrence(const StratigraphicScheme& scheme,long long wellId,
                                           const SubIntervalId& id,const std::string& occurrenceId);
-// 设置某井内部三个分界（解释约束）；拒绝逆序、越出父单元、重叠。
+// 旧写入接口：不再接受四分界编辑。
 bool setWellInternalBoundaries(StratigraphicScheme& scheme, long long wellId, const IntervalId& interval,
                                const std::array<double, 3>& depths, const std::string& status, std::string& error);
-// 逐道顶/底时间（与地震时间轴同单位同零点）→ 子层段掩膜。
+// 逐道顶/底时间（与地震时间轴同单位同零点）→ 完整层段掩膜（index=0）。
 // 只用有效顶底之间的样点；缺失/倒置/越界道置 2（待复核），绝不按全体固定时间四等分。
 SeismicSubIntervalMask seismicMask(const std::vector<double>& topTime, const std::vector<double>& bottomTime,
                                    double sampleStart, double sampleInterval, std::size_t sampleCount,
@@ -313,7 +315,7 @@ std::string wellSubIntervalFingerprint(const StratigraphicScheme& scheme, const 
 // Time-window amplitude consumers depend on surface resource IDs and the two effective fractional edges, not MD occurrences.
 std::string seismicSubIntervalFingerprint(const StratigraphicScheme& scheme, const SubIntervalId& id);
 // well_facies + positive wellId and seismic_facies select the above contracts.
-// Other/legacy kinds retain subIntervalFingerprint; aggregate combines the parent's children.
+// Whole interval bindings use parent geometry. Historical child bindings retain their old fingerprint.
 std::string resultGeometryFingerprint(const StratigraphicScheme& scheme, const SubIntervalResultBinding& binding);
 // 历史单界面/显示名标签 → 候选关联。只有显式 "顶–底/Sk" 或 "顶–底" 且界面相邻时给候选，
 // 单个界面名（如 "T70"）一律 legacy_unresolved，绝不默认归入 S1。
