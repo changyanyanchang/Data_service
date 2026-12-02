@@ -51,6 +51,8 @@ static StratigraphicScheme synthetic()
 static void pureModel()
 {
     auto s = synthetic();
+    CHECK(fw::schemeDisplayName("地震层序地层方案（四等分小层）") == "地震层序地层方案");
+    CHECK(fw::schemeDisplayName(s.name) == s.name);
     CHECK(s.boundaries.size() == 3);
     CHECK(s.intervals.size() == 2);       // 三个界面 ≠ 三个单元
     CHECK(s.subIntervals.empty() && s.divisions.empty() && fw::validate(s).empty());

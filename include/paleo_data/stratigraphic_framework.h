@@ -290,6 +290,8 @@ const StratigraphicBoundary* findBoundary(const StratigraphicScheme& scheme, con
 // 兼容稳定 ID 与人类可读层位名（如 "T70-T72"；历史子层查找按保存的身份解析）：
 const StratigraphicInterval* resolveInterval(const StratigraphicScheme& scheme, const std::string& idOrName);
 const StratigraphicSubInterval* resolveSubInterval(const StratigraphicScheme& scheme, const std::string& idOrName);
+// 仅在展示方案名时转换历史自动生成的默认标题，修订原值保留。
+std::string schemeDisplayName(const std::string& name);
 std::string displayName(const StratigraphicScheme& scheme, const IntervalId& id);
 std::string displayName(const StratigraphicScheme& scheme, const SubIntervalId& id);
 WellSubIntervalRange wellIntervalRange(const StratigraphicScheme& scheme, long long wellId, const IntervalId& interval,

@@ -270,8 +270,7 @@ bool DataService::listStratigraphicSchemes(std::vector<StratigraphicSchemeSummar
     while (r.next()) {
         StratigraphicSchemeSummary x;
         x.id=s(r.value(0).toString());
-        x.name=s(r.value(1).toString());
-        if (x.name=="地震层序地层方案（四等分小层）") x.name="地震层序地层方案";
+        x.name=fw::schemeDisplayName(s(r.value(1).toString()));
         x.headRevision.value=s(r.value(2).toString());x.created=s(r.value(3).toString());
         result.push_back(x);
     }

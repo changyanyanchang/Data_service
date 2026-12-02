@@ -245,6 +245,11 @@ const StratigraphicSubInterval* resolveSubInterval(const StratigraphicScheme& s,
     if (!leg.subInterval.empty()) return findSubInterval(s, leg.subInterval);
     return nullptr;
 }
+std::string schemeDisplayName(const std::string& name)
+{
+    return name == "地震层序地层方案（四等分小层）" ? "地震层序地层方案" : name;
+}
+
 std::string displayName(const StratigraphicScheme& s, const IntervalId& id)
 {
     const auto* iv = findInterval(s, id);
