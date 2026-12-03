@@ -795,6 +795,24 @@ static void normalizationDropsAveragedBacktrack()
     CHECK(near(ta,0.5));CHECK(near(tb,2.0));
 }
 
+// 原始时间持平不是可丢弃的噪声：保留证据并拒用该表，不能删点伪造可逆校准。
+static void normalizationRejectsOriginalRepeatedTime()
+{
+    QTemporaryDir temp;CHECK(temp.isValid());std::string error;DataService ds;
+    CHECK(ds.createProject(temp.filePath("model").toUtf8().toStdString(),"repeated-time",error));
+    ParsedFile parsed;parsed.kind="test";parsed.status="parsed";
+    parsed.horizons.push_back(gridHorizon("TA",[](int,int){return 150.0;},[](int,int){return true;}));
+    parsed.horizons.push_back(gridHorizon("TB",[](int,int){return 300.0;},[](int,int){return true;}));
+    parsed.wells.push_back(gridWell("WPlateau",{{0,100},{1,100},{2,300}}));
+    CHECK(importFixture(ds,temp.filePath("plateau.txt"),"plateau-fixture",parsed,error));
+    SeismicStratigraphyBuildReport report;CHECK(ds.buildSeismicStratigraphicFramework({},report,error));
+    CHECK(report.matchedWellCount==0&&report.skippedWellCount==1);
+    CHECK(report.tdPointsDropped==0&&report.wellsWithDroppedTdPoints==0);
+    bool warned=false;for(const auto& w:report.warnings)
+        warned|=w.find("WPlateau")!=std::string::npos&&w.find("时间持平")!=std::string::npos;
+    CHECK(warned);
+}
+
 // 归一化后不足两点的井也要留下剔除诊断，而不是只增加 skippedWellCount。
 static void unusableTimeDepthStillReportsDroppedPoints()
 {
@@ -1031,6 +1049,7 @@ int main(int argc, char** argv)
     strictSelectionAndBudgets();
     horizonOrderAndTimeDepthTransparency();
     normalizationDropsAveragedBacktrack();
+    normalizationRejectsOriginalRepeatedTime();
     unusableTimeDepthStillReportsDroppedPoints();
     preferredTimeDepthDoesNotFallBack();
     sameNameMixedUnitsUsePerResourceConversion();
