@@ -379,19 +379,31 @@ bool extractWellTdCurve(const DataService& ds, const ProjectStore& st, long long
     // 先合并同深点，再过滤非单调噪声点：均值可能把原本可接受的时间拉回前一个
     // 深度的时间之前，不能把这样的结果交给按时间二分的插值。
     std::vector<NormalizedTdPoint> averaged;
+    std::vector<bool> mergedGroup;
     averaged.reserve(rawPts.size());
+    mergedGroup.reserve(rawPts.size());
     for (const auto& pt : rawPts) {
         if (!averaged.empty() && std::abs(pt.md - averaged.back().md) <= 1e-4) {
             auto& prev = averaged.back();
             prev.twtMs = 0.5 * (prev.twtMs + pt.twtMs);
+            mergedGroup.back() = true;
             if (!isFinite(prev.x) && isFinite(pt.x)) { prev.x = pt.x; prev.y = pt.y; }
             continue;
         }
         averaged.push_back(pt);
+        mergedGroup.push_back(false);
     }
-    for (const auto& pt : averaged)
-        if (out.points.empty() || pt.twtMs > out.points.back().twtMs + 1e-5)
+    for (std::size_t i = 0; i < averaged.size(); ++i) {
+        const auto& pt = averaged[i];
+        if (out.points.empty() || pt.twtMs > out.points.back().twtMs + 1e-5) {
             out.points.push_back(pt);
+        } else if (mergedGroup[i] || pt.twtMs < out.points.back().twtMs - 1e-5) {
+            continue; // 回落点或不再单调的同深合并组剔除
+        } else {
+            // 原始时间持平保留给 repeatedTime 检测，不能删点伪造可逆校准。
+            out.points.push_back(pt);
+        }
+    }
     // 若井口无坐标但时深表首点含 XY，则补充为井参考 XY
     if ((!isFinite(out.wellheadX) || !isFinite(out.wellheadY)) && !out.points.empty()) {
         for (const auto &pt : out.points) {
