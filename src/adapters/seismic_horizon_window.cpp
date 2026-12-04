@@ -297,6 +297,7 @@ bool DataService::readSeismicHorizonWindow(const SeismicHorizonWindowQuery& quer
         } else if(!query.target.unitName.empty() && !resolveSchemeName(scheme,query.target.unitName,iv,error))return false;
         if(!iv && fixedScheme) {error="指定方案修订中未找到目标层段；请提供该修订的层段编号";return false;}
         if (iv) {
+            if(iv->status!="valid") {error="指定层段顶底关系无效，不能用于层段窗查询";return false;}
             schemeTarget=true;next.schemeId=scheme.id;next.schemeRevision=scheme.revision;
             next.intervalId = iv->id;
             const auto* tb = fw::findBoundary(scheme, iv->top);

@@ -256,6 +256,10 @@ void fixedSchemeAndStableTargets() {
     edited=head;for(auto& boundary:edited.boundaries)boundary.seismicHorizonResourceId=0;
     auto unlinked=publishScheme(fixture,edited,head.revision.value);invalid=query;invalid.target.revision=unlinked.revision.value;
     reject(invalid,"unlinked fixed boundaries never use current names or supplied resource fallback");
+    edited=head;edited.intervals[0].status="invalid";
+    auto invalidInterval=publishScheme(fixture,edited,unlinked.revision.value);
+    invalid=query;invalid.target.revision=invalidInterval.revision.value;
+    reject(invalid,"invalid interval status cannot be sampled as a complete interval");
     check(fixture.read(query).schemeRevision==original.revision,"earlier linked snapshot remains readable");
     StratigraphicScheme ambiguous;ambiguous.id="ambiguous";int order=0;
     for(const auto& name:{"A","B-C","A-B","C"}) {
