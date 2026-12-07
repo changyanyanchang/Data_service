@@ -93,6 +93,26 @@ InterpretationSeries fischerCdmt(const WellInterpretation& well,
 std::vector<std::string> validateInterpretation(const WellInterpretation& well);
 // Validates before committing; on rejection the caller's object is unchanged.
 void moveBoundary(WellInterpretation& well, const std::string& boundaryId, double md);
+
+// stratigraphy-web/crosswell-links/v1 lifecycle, mirroring the reference
+// workspace review_changes semantics: geometry edits demote confirmed links
+// touching the changed objects to review with a reason; deleting endpoint
+// objects preserves the link as dangling instead of silently dropping it.
+// Both functions return the number of links affected.
+int reviewLinksForGeometryChange(InterpretationDocument& document, long long wellId,
+                                 const std::vector<std::string>& objectIds,
+                                 const std::string& reason);
+int markLinksDangling(InterpretationDocument& document, long long wellId,
+                      const std::vector<std::string>& deletedObjectIds,
+                      const std::string& reason);
+// Restore dangling links whose endpoint objects exist again (e.g. after an
+// algorithm rerun reuses stable object ids); status becomes review.
+int restoreLinksWithRevivedEndpoints(InterpretationDocument& document, long long wellId);
+
+// State-based reconciliation after batch rewrites: object endpoints referencing
+// missing objects become dangling review links; dangling links whose endpoints
+// all resolve again are revived as review. Returns links changed either way.
+int reconcileLinkEndpoints(InterpretationDocument& document);
 std::vector<TrajectoryPosition> buildTrajectory(const CorrelationWellInput& well);
 WellInterpretation makeManualInterpretation(const CorrelationWellInput& input,
                                            const GeometryOptions& options={});

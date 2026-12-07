@@ -41,6 +41,30 @@ struct InterpretationCycle {
     std::string templateIdentity, templateVersion, source="algorithm", status="review";
     int level=4, direction=0;
 };
+// stratigraphy-web/crosswell-links/v1: persistent inter-well correlation link.
+// Endpoints reference interpretation objects (cycles or boundaries) or a free
+// depth. Lifecycle matches the reference workspace: geometry edits demote
+// confirmed links to review with a reason; deleting endpoint objects preserves
+// the link as dangling instead of silently dropping it.
+struct InterpretationLinkEndpoint {
+    long long wellId=0;
+    std::string type="cycles"; // cycles | boundaries | depth
+    std::string objectId;      // empty when type=="depth"
+    double depth=Missing;      // used when type=="depth"
+};
+struct InterpretationLink {
+    std::string id, name;
+    InterpretationLinkEndpoint left, right;
+    std::string status="review";   // review | confirmed
+    std::string source="algorithm";// algorithm | manual
+    double score=0.0;
+    double controlOffset=0.0;      // manual routing bend
+    bool locked=false;
+    bool dangling=false;
+    std::string reviewReason;
+    std::string level="L4";        // L3 | L4 | local
+    std::string runId;
+};
 struct InterpretationEdit {
     std::string id, targetId, action, beforeJson, afterJson, author, created;
 };
@@ -149,6 +173,7 @@ struct InterpretationDocument {
     std::vector<InterpretationEdit> edits;
     std::vector<InterpretationTemplate> templates;
     std::vector<InterpretationClustering> clusterings;
+    std::vector<InterpretationLink> links;
     std::string activeTemplateId, activeClusteringId, viewStateJson;
 };
 struct InterpretationSummary { std::string id,name,revision,created; int wellCount=0; };

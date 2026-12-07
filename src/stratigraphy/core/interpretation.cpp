@@ -151,3 +151,92 @@ void moveBoundary(WellInterpretation& well,const std::string& id,double md){
     well=std::move(copy);
 }
 }
+namespace paleo::stratigraphy {
+
+namespace {
+bool endpointHits(const InterpretationLinkEndpoint& endpoint,long long wellId,
+                  const std::set<std::string>& ids){
+    return endpoint.wellId==wellId&&endpoint.type!="depth"&&ids.count(endpoint.objectId)>0;
+}
+template<class F> int visitLinks(InterpretationDocument& document,long long wellId,
+                                 const std::vector<std::string>& objectIds,F&& visit){
+    std::set<std::string> ids(objectIds.begin(),objectIds.end());
+    int affected=0;
+    for(auto& link:document.links){
+        const bool hit=endpointHits(link.left,wellId,ids)||endpointHits(link.right,wellId,ids);
+        if(hit&&visit(link))++affected;
+    }
+    return affected;
+}
+}
+
+int reviewLinksForGeometryChange(InterpretationDocument& document,long long wellId,
+                                 const std::vector<std::string>& objectIds,
+                                 const std::string& reason){
+    return visitLinks(document,wellId,objectIds,[&](InterpretationLink& link){
+        if(link.dangling)return false;
+        if(link.status=="confirmed"){link.status="review";link.reviewReason=reason;return true;}
+        if(link.reviewReason.empty())link.reviewReason=reason;
+        return false;
+    });
+}
+
+int markLinksDangling(InterpretationDocument& document,long long wellId,
+                      const std::vector<std::string>& deletedObjectIds,
+                      const std::string& reason){
+    return visitLinks(document,wellId,deletedObjectIds,[&](InterpretationLink& link){
+        if(link.dangling)return false;
+        link.dangling=true;link.status="review";link.reviewReason=reason;
+        return true;
+    });
+}
+
+int restoreLinksWithRevivedEndpoints(InterpretationDocument& document,long long wellId){
+    const auto well=std::find_if(document.wells.begin(),document.wells.end(),[&](const auto& w){return w.wellId==wellId;});
+    if(well==document.wells.end())return 0;
+    std::set<std::string> alive;
+    for(const auto& b:well->boundaries)alive.insert(b.id);
+    for(const auto& c:well->cycles)alive.insert(c.id);
+    int restored=0;
+    for(auto& link:document.links){
+        if(!link.dangling)continue;
+        const auto revived=[&](const InterpretationLinkEndpoint& endpoint){
+            return endpoint.wellId!=wellId||endpoint.type=="depth"||alive.count(endpoint.objectId)>0;
+        };
+        // A link only revives when neither endpoint still references a missing
+        // object in this well; cross-well deletion is handled on that well's pass.
+        if(revived(link.left)&&revived(link.right)){
+            link.dangling=false;link.status="review";++restored;
+        }
+    }
+    return restored;
+}
+
+int reconcileLinkEndpoints(InterpretationDocument& document){
+    int changed=0;
+    for(auto& link:document.links){
+        bool anyMissing=false;
+        bool allResolve=true;
+        for(const auto* endpoint:{&link.left,&link.right}){
+            if(endpoint->type=="depth")continue;
+            const auto well=std::find_if(document.wells.begin(),document.wells.end(),[&](const auto& w){return w.wellId==endpoint->wellId;});
+            bool exists=false;
+            if(well!=document.wells.end()){
+                if(endpoint->type=="cycles")exists=std::any_of(well->cycles.begin(),well->cycles.end(),[&](const auto& c){return c.id==endpoint->objectId;});
+                else exists=std::any_of(well->boundaries.begin(),well->boundaries.end(),[&](const auto& b){return b.id==endpoint->objectId;});
+            }
+            if(!exists){anyMissing=true;allResolve=false;}
+        }
+        if(anyMissing&&!link.dangling){
+            link.dangling=true;link.status="review";
+            link.reviewReason="endpoint object removed or replaced";
+            ++changed;
+        }else if(link.dangling&&allResolve){
+            link.dangling=false;link.status="review";
+            ++changed;
+        }
+    }
+    return changed;
+}
+
+} // namespace paleo::stratigraphy
