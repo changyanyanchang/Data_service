@@ -71,6 +71,7 @@ void filename(const std::string& value) {
 using namespace wire;
 
 namespace {
+constexpr int kCancelPollIntervalMs = 100; // Cancellation poll while a request is in flight.
 QUrl checkedBase(const std::string& raw) {
     QUrl url(q(raw), QUrl::StrictMode);
     if (!url.isValid() || url.isRelative() || url.host().isEmpty() ||
@@ -144,6 +145,7 @@ Transport::~Transport() = default;
 const TransportSettings& Transport::settings() const noexcept { return impl_->settings; }
 const std::optional<MultipartProfile>& Transport::multipartProfile() const noexcept { return impl_->multipart; }
 void Transport::clearSession() { impl_->clear(); }
+void Transport::setCancelCheck(CancelCheck cancelled) { impl_->cancelled = std::move(cancelled); }
 QUrl Transport::Impl::target(const QByteArray& path, const QUrlQuery& query) const {
     auto url = QUrl::fromEncoded(base.toEncoded() + path, QUrl::StrictMode);
     if (!query.isEmpty()) url.setQuery(query);
@@ -192,6 +194,7 @@ QByteArray Transport::Impl::receive(QNetworkReply* raw, QIODevice* output, Downl
     auto drain = [&] {
         checkBudget();
         while (reply->bytesAvailable()>0 && !localFailure) {
+            if (cancelled && cancelled()) { localFailure = Failure::Cancelled;reply->abort();break; }
             const auto bytes = reply->read(block);
             if (bytes.isEmpty()) break;
             if (bytes.size()>limit-size) localFailure = Failure::Limit;
@@ -207,15 +210,23 @@ QByteArray Transport::Impl::receive(QNetworkReply* raw, QIODevice* output, Downl
     idle.setSingleShot(true);
     idle.setInterval(settings.inactivityTimeoutMs);
     QObject::connect(&idle,&QTimer::timeout,&loop,[&]{ reply->abort(); });
+    // Cancellation is also polled while no block arrives, so a stalled or uploading request
+    // stops without waiting for the inactivity timeout.
+    QTimer cancelPoll;
+    QObject::connect(&cancelPoll,&QTimer::timeout,&loop,[&]{
+        if (!localFailure && cancelled && cancelled()) { localFailure = Failure::Cancelled;reply->abort(); }
+    });
     QObject::connect(reply.get(),&QNetworkReply::metaDataChanged,&loop,checkBudget);
     QObject::connect(reply.get(),&QNetworkReply::readyRead,&loop,[&]{idle.start();drain();});
     QObject::connect(reply.get(),&QNetworkReply::uploadProgress,&loop,[&](qint64,qint64){idle.start();});
     QObject::connect(reply.get(),&QNetworkReply::finished,&loop,&QEventLoop::quit);
     if (reply->url().scheme()=="https")
         installPeerValidation(*reply,tls.caCertificates().front(),intermediate,settings.trust);
+    cancelPoll.start(kCancelPollIntervalMs);
     if (!reply->isFinished()) { idle.start();loop.exec(QEventLoop::ExcludeUserInputEvents); }
     drain();
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    if (localFailure == Failure::Cancelled) throw TransportError(Failure::Cancelled,"VDB request cancelled",status);
     if (localFailure) throw TransportError(*localFailure,"VDB response exceeds budget or local write failed",status);
     if (status == 401) { clear(); throw TransportError(Failure::Authentication,"VDB authentication expired",status); }
     if (status == 403) throw TransportError(Failure::Permission,"VDB operation not permitted",status);

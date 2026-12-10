@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -23,7 +24,7 @@ struct TransportSettings {
 
 enum class TransportFailure {
     InvalidArgument, Authentication, Permission, Configuration, Contract, Network,
-    RemoteFailure, LocalFile, Limit, SubmissionUnknown
+    RemoteFailure, LocalFile, Limit, SubmissionUnknown, Cancelled
 };
 class TransportError : public std::runtime_error {
 public:
@@ -34,6 +35,10 @@ private:
     TransportFailure kind_;
     int status_;
 };
+
+// Polled between received blocks and while waiting for a response. Returning true aborts the
+// request in flight with TransportFailure::Cancelled; a download never publishes partial bytes.
+using CancelCheck = std::function<bool()>;
 
 struct MetadataField {
     std::string code, name, type;
@@ -116,6 +121,7 @@ public:
     const TransportSettings& settings() const noexcept;
     const std::optional<MultipartProfile>& multipartProfile() const noexcept;
     void clearSession();
+    void setCancelCheck(CancelCheck cancelled);
     std::vector<SoftwareInfo> sources();
     Page<ObjectChoice> workAreas(int current,int size,const std::string& name={});
     Page<ObjectChoice> objects(const std::string& bot,int current,int size,const std::string& projectId={},

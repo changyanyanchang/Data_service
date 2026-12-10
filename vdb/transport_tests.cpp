@@ -168,8 +168,26 @@ static void helperPortSetting() {
     helper.verify();
     f.verify();
 }
+static void cancellation() {
+    Fixture f;
+    auto settings=f.settings();settings.helperPort=f.port();
+    Transport transport(settings);
+    f.login();transport.authenticate();
+    QTemporaryDir tmp;demand(tmp.isValid(),"Test directory failed");
+    const auto path=tmp.filePath("cancelled");
+    const auto reply=response("{\"MD\":1}","Content-Disposition: attachment; filename=\"a.json\"\r\n");
+    transport.setCancelCheck([]{return true;});
+    f.expect("GET","/exchange/downloadFile/file",reply);
+    fails(TransportFailure::Cancelled,[&]{transport.download("file",path.toStdString());});
+    demand(!QFileInfo::exists(path),"Cancelled download published a file");
+    transport.setCancelCheck({});
+    f.expect("GET","/exchange/downloadFile/file",reply);
+    demand(transport.download("file",path.toStdString()).bytes==QByteArray("{\"MD\":1}").size(),
+           "Download after clearing the check failed");
+    f.verify();
+}
 int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);
-    try {ordinary();multipart();sessions();lookupContracts();helperPortSetting();return 0;}
+    try {ordinary();multipart();sessions();lookupContracts();helperPortSetting();cancellation();return 0;}
     catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }

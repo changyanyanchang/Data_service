@@ -39,6 +39,7 @@ public:
     Impl(TransportSettings, std::optional<MultipartProfile>);
     TransportSettings settings;
     std::optional<MultipartProfile> multipart;
+    CancelCheck cancelled; // Polled while a request is in flight; see Transport::setCancelCheck.
     QNetworkAccessManager network;
     QUrl base, helper, decryptHelper;
     QSslConfiguration tls;
