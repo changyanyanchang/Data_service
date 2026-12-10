@@ -308,7 +308,9 @@ std::vector<std::string> Transport::submit(const std::vector<UploadResource>& re
         }
         return result;
     } catch (const TransportError& e) {
-        if (e.kind()==TransportFailure::Contract || e.kind()==TransportFailure::Network || e.kind()==TransportFailure::Limit)
+        // A cancel that lands while the POST is in flight leaves the outcome unknown as well.
+        if (e.kind()==TransportFailure::Contract || e.kind()==TransportFailure::Network || e.kind()==TransportFailure::Limit ||
+            e.kind()==TransportFailure::Cancelled)
             throw TransportError(TransportFailure::SubmissionUnknown,"Submission outcome unknown; reconcile before retry",e.httpStatus());
         throw;
     }

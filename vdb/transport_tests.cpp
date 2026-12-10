@@ -1,4 +1,5 @@
 #include "transport_test_fixture.h"
+#include <QElapsedTimer>
 template<class F> static void fails(TransportFailure category,F f) {
     try {f();} catch(const TransportError& e){if(e.kind()==category)return;throw;}
     throw std::runtime_error("Expected transport failure");
@@ -184,6 +185,21 @@ static void cancellation() {
     f.expect("GET","/exchange/downloadFile/file",reply);
     demand(transport.download("file",path.toStdString()).bytes==QByteArray("{\"MD\":1}").size(),
            "Download after clearing the check failed");
+    // While no block arrives only the poll timer can stop the request: long before the inactivity timeout.
+    transport.setCancelCheck([]{return true;});
+    f.stall("GET","/basic/sourceList");
+    QElapsedTimer clock;clock.start();
+    fails(TransportFailure::Cancelled,[&]{transport.sources();});
+    demand(clock.elapsed()<settings.inactivityTimeoutMs,"Cancellation waited for the inactivity timeout");
+    transport.setCancelCheck({});
+    // A cancel that lands while the submission POST is in flight leaves the outcome unknown.
+    UploadResource item;item.bo="a";item.bot="well";item.resourceId="local";item.resourceName="freeze";
+    item.typeId="type";item.fileIds={"in-file","aux"};item.metadata={{"unit","","","\"m\""}};
+    f.expect("GET","/resource/modelResources?upload=true",success(datasets()));
+    f.expect("POST","/exchange/saveResourceList",success(QJsonArray{"out-log"}),[&](const Request&){
+        transport.setCancelCheck([]{return true;});});
+    fails(TransportFailure::SubmissionUnknown,[&]{transport.submit({item});});
+    transport.setCancelCheck({});
     f.verify();
 }
 int main(int argc,char** argv) {

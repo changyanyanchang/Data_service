@@ -38,6 +38,8 @@ private:
 
 // Polled between received blocks and while waiting for a response. Returning true aborts the
 // request in flight with TransportFailure::Cancelled; a download never publishes partial bytes.
+// The check runs on the transport's thread, inside the request's event loop: keep it cheap, and
+// do not throw or call back into the Transport from it.
 using CancelCheck = std::function<bool()>;
 
 struct MetadataField {
@@ -151,6 +153,7 @@ public:
     std::vector<std::string> receiverUsernames();
     void validateSubmission(const std::vector<UploadResource>&,
                             const std::vector<std::string>& receivers = {}, const std::string& relatedSoftwareId = {});
+    // Throws SubmissionUnknown when the POST fails or is cancelled after it was sent: the platform may have accepted it.
     std::vector<std::string> submit(const std::vector<UploadResource>&,
                                     const std::vector<std::string>& receivers = {},
                                     const std::string& relatedSoftwareId = {});

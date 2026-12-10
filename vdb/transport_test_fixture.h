@@ -26,7 +26,7 @@ struct Request {
     QJsonArray array() const { return QJsonDocument::fromJson(body).array(); }
 };
 using Check=std::function<void(const Request&)>;
-struct Exchange { QByteArray verb, target, response; Check check; };
+struct Exchange { QByteArray verb, target, response; Check check; bool stall=false; };
 static QByteArray response(QByteArray body,QByteArray headers={},QByteArray status="200 OK") {
     return "HTTP/1.1 "+status+"\r\nConnection: close\r\nContent-Length: "+QByteArray::number(body.size())+
         "\r\n"+headers+"\r\n"+body;
@@ -65,6 +65,7 @@ class Fixture {
                 if (r.target=="/getTicket" || r.target=="/decryptTicket") demand(!r.headers.contains("ticket"),"Ticket header sent to helper");
                 else demand(r.headers.value("ticket")=="fixture-ticket","Missing Ticket header");
                 if(e.check)e.check(r);
+                if(e.stall)return;
                 socket->write(e.response);
             } catch(const std::exception& e) {
                 error_=e.what();socket->write(response("{}","","500 Internal Server Error"));
@@ -90,6 +91,9 @@ public:
     }
     void expect(QByteArray verb,QByteArray path,QByteArray response,Check check={}) {
         expected_.push_back({verb,(path=="/getTicket" || path=="/decryptTicket")?path:"/vdb/prefix"+path,response,std::move(check)});
+    }
+    void stall(QByteArray verb,QByteArray path) {
+        expected_.push_back({verb,(path=="/getTicket" || path=="/decryptTicket")?path:"/vdb/prefix"+path,{}, {},true});
     }
     void login(QString domain={}) {
         if(domain.isEmpty())domain=QString::fromStdString(base());
