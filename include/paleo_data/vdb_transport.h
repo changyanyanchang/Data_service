@@ -15,6 +15,7 @@ struct TransportSettings {
     std::string software, softwareVersion, expectedBaseUrl;
     TrustMode trust = TrustMode::SiteHttps;
     std::string trustAnchorFile, intermediateCaFile;
+    int helperPort = 9876; // Loopback ticket helper (V2.7 4.1); 9876 is the installed default.
     int inactivityTimeoutMs = 30000;
     std::int64_t maxDownloadBytes = 64LL * 1024 * 1024 * 1024;
     std::int64_t maxControlBytes = 8LL * 1024 * 1024;
@@ -150,7 +151,7 @@ public:
 private:
     class Impl;
     std::unique_ptr<Impl> impl_;
-    // Local fixture can substitute its ephemeral loopback port without changing the public API.
+    // Test and simulator fixtures override TransportSettings::helperPort.
     friend class TransportFixture;
     Transport(TransportSettings, std::optional<MultipartProfile>, unsigned short helperPort);
 };

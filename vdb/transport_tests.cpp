@@ -149,8 +149,27 @@ static void lookupContracts() {
     fails(TransportFailure::Authentication,[&]{transport->workAreas(1,1);});
     f.verify();
 }
+static void helperPortSetting() {
+    Fixture f,helper;
+    auto settings=f.settings();
+    settings.helperPort=helper.port();       // the public constructor must honour the setting, not the base URL port
+    Transport transport(settings);
+    helper.login(QString::fromStdString(f.base()));
+    transport.authenticate();      // must reach the helper fixture's ephemeral port
+    f.expect("GET","/basic/sourceList",success(QJsonArray{}));
+    demand(transport.sources().empty(),"Request did not reach the fixture platform");
+    demand(transport.settings().helperPort==int(helper.port()),"Effective helper port not reported");
+    auto invalid=settings;
+    for (int port : {0,-1,65536,70000}) {
+        invalid.helperPort=port;
+        fails(TransportFailure::InvalidArgument,[&]{(void)Transport(invalid);});
+    }
+    invalid.helperPort=65535;(void)Transport(invalid);   // the upper bound is inclusive; construction does no I/O
+    helper.verify();
+    f.verify();
+}
 int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);
-    try {ordinary();multipart();sessions();lookupContracts();return 0;}
+    try {ordinary();multipart();sessions();lookupContracts();helperPortSetting();return 0;}
     catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }

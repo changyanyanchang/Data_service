@@ -93,12 +93,13 @@ QSslCertificate loadCertificate(const std::string& path) {
     return list.first();
 }
 }
-Transport::Impl::Impl(TransportSettings value, std::optional<MultipartProfile> profile, unsigned short port)
+Transport::Impl::Impl(TransportSettings value, std::optional<MultipartProfile> profile)
     : settings(std::move(value)), multipart(std::move(profile)), base(checkedBase(settings.expectedBaseUrl)),
-      helper(QStringLiteral("http://127.0.0.1:%1/getTicket").arg(port)),
+      helper(QStringLiteral("http://127.0.0.1:%1/getTicket").arg(settings.helperPort)),
       decryptHelper(helper.resolved(QUrl(QStringLiteral("/decryptTicket")))) {
     require(QCoreApplication::instance(),"Transport requires a running Qt application");
     require(!settings.software.empty() && !settings.softwareVersion.empty(),"Missing registered software identity");
+    require(settings.helperPort > 0 && settings.helperPort <= 65535,"Invalid helper port");
     require(settings.inactivityTimeoutMs > 0 && settings.maxControlBytes > 0 && settings.maxDownloadBytes > 0,
             "Invalid transport budget");
     network.setProxy(QNetworkProxy::NoProxy);
@@ -129,10 +130,16 @@ void Transport::Impl::clear() {
     ticket.fill('\0'); ticket.clear();
     network.clearAccessCache();
 }
+namespace {
+TransportSettings withHelperPort(TransportSettings settings, unsigned short port) {
+    settings.helperPort = port;
+    return settings;
+}
+}
 Transport::Transport(TransportSettings settings, std::optional<MultipartProfile> multipart)
-    : Transport(std::move(settings),std::move(multipart),9876) {}
-Transport::Transport(TransportSettings settings, std::optional<MultipartProfile> multipart,unsigned short port)
-    : impl_(std::make_unique<Impl>(std::move(settings),std::move(multipart),port)) {}
+    : impl_(std::make_unique<Impl>(std::move(settings), std::move(multipart))) {}
+Transport::Transport(TransportSettings settings, std::optional<MultipartProfile> multipart, unsigned short helperPort)
+    : Transport(withHelperPort(std::move(settings), helperPort), std::move(multipart)) {}
 Transport::~Transport() = default;
 const TransportSettings& Transport::settings() const noexcept { return impl_->settings; }
 const std::optional<MultipartProfile>& Transport::multipartProfile() const noexcept { return impl_->multipart; }

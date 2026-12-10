@@ -36,7 +36,7 @@ void filename(const std::string&);
 
 class Transport::Impl {
 public:
-    Impl(TransportSettings, std::optional<MultipartProfile>, unsigned short);
+    Impl(TransportSettings, std::optional<MultipartProfile>);
     TransportSettings settings;
     std::optional<MultipartProfile> multipart;
     QNetworkAccessManager network;
