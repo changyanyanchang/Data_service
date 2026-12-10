@@ -68,4 +68,11 @@ bool writeVdbLocalRevisionFile(const VdbCodecProfile& profile, std::span<const V
                                const std::string& path, std::string& error,
                                const CancelCheck& cancelled = {});
 
+// Standard software-side JSON profile of one catalogue dataset: a bare array of records, ISO
+// calendar dates and exactly the catalogue's required fields, with the default budgets. False
+// when the catalogue has no such dataset or its download side is not a model-defined JSON file
+// (for example the LAS dataset VDB_5); profile is then left unchanged. A true result only
+// satisfies the download-side check: writeVdbJsonFile also needs the upload side to be JSON.
+bool vdbStandardCodecProfile(std::string_view typeCode, VdbCodecProfile& profile);
+
 } // namespace paleo::data
