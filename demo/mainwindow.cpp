@@ -1,4 +1,7 @@
 #include "mainwindow.h"
+#include "well_tops_preview.h"
+#include <QJsonDocument>
+#include <QJsonObject>
 #include "plotwidgets.h"
 #include "apidemo.h"
 #include <QAction>
@@ -138,7 +141,14 @@ void MainWindow::setupUi(WorkstationLauncher workstation,WorkstationLauncher loc
     auto* tabular=new QWidget;auto* tableLayout=new QVBoxLayout(tabular);dataTable_=table(tabular);dataTable_->setObjectName("queryTable");tableLayout->addWidget(dataTable_,1);
     auto* paging=new QHBoxLayout;button(QStringLiteral("上一页"),paging,[this]{pageOffset_=std::max<long long>(0,pageOffset_-200);querySelected();});pageLabel_=new QLabel(QStringLiteral("每页 200 行"));paging->addWidget(pageLabel_);button(QStringLiteral("下一页"),paging,[this]{if(pageOffset_+200<totalRows_){pageOffset_+=200;querySelected();}});paging->addStretch();tableLayout->addLayout(paging);tabs_->addTab(tabular,QStringLiteral("数据表"));
     curvePlot_=new CurvePlot;tabs_->addTab(curvePlot_,QStringLiteral("曲线预览"));imagePreview_=new ImagePreview;tabs_->addTab(imagePreview_,QStringLiteral("图件 / 剖面"));
-    auto* sourcePage=new QWidget;auto* sourceLayout=new QVBoxLayout(sourcePage);sourceLayout->addWidget(new QLabel(QStringLiteral("所有文件均有处理状态；“仅登记”表示内容尚未结构化。")));sourcesTable_=table(sourcePage);sourcesTable_->setObjectName("sourceTable");sourceLayout->addWidget(sourcesTable_,1);auto* sourceActions=new QHBoxLayout;button(QStringLiteral("打开原文件"),sourceActions,[this]{openSource();});button(QStringLiteral("查看正文"),sourceActions,[this]{showDocument();});button(QStringLiteral("重新定位来源"),sourceActions,[this]{relocateSource();});button(QStringLiteral("更正映射并重导入"),sourceActions,[this]{reimportSelectedSource();});sourceActions->addStretch();sourceLayout->addLayout(sourceActions);tabs_->addTab(sourcePage,QStringLiteral("来源清单"));
+    auto* sourcePage=new QWidget;auto* sourceLayout=new QVBoxLayout(sourcePage);sourceLayout->addWidget(new QLabel(QStringLiteral("所有文件均有处理状态；“仅登记”表示内容尚未结构化。")));sourcesTable_=table(sourcePage);sourcesTable_->setObjectName("sourceTable");sourceLayout->addWidget(sourcesTable_,1);auto* sourceActions=new QHBoxLayout;button(QStringLiteral("打开原文件"),sourceActions,[this]{openSource();});button(QStringLiteral("查看正文"),sourceActions,[this]{showDocument();});button(QStringLiteral("重新定位来源"),sourceActions,[this]{relocateSource();});button(QStringLiteral("更正映射并重导入"),sourceActions,[this]{reimportSelectedSource();});button(QStringLiteral("打开井分层 JSON…"), sourceActions, [this] {
+        const auto file = QFileDialog::getOpenFileName(this, QStringLiteral("打开井分层"), {}, QStringLiteral("JSON 文件 (*.json);;所有文件 (*)"));
+        if (file.isEmpty()) return;
+        QString error;
+        if (!openWellTopsFile(file, error)) showError(u(error));
+    });
+    connect(sourcesTable_, &QTableWidget::cellDoubleClicked, this, [this](int, int) { showDocument(); });
+    sourceActions->addStretch();sourceLayout->addLayout(sourceActions);tabs_->addTab(sourcePage,QStringLiteral("来源清单"));
     auto* reviewPage=new QWidget;auto* reviewLayout=new QVBoxLayout(reviewPage);auto* reviewActions=new QHBoxLayout;unresolvedBox_=new QCheckBox(QStringLiteral("只看未处理"));unresolvedBox_->setChecked(true);reviewActions->addWidget(unresolvedBox_);button(QStringLiteral("记录核对结论"),reviewActions,[this]{resolveIssue();});button(QStringLiteral("更正映射并重导入"),reviewActions,[this]{reimportSelectedSource();});reviewActions->addStretch();reviewLayout->addLayout(reviewActions);issuesTable_=table(reviewPage);issuesTable_->setObjectName("issuesTable");reviewLayout->addWidget(issuesTable_,1);issueDetails_=new QPlainTextEdit;issueDetails_->setReadOnly(true);issueDetails_->setMaximumHeight(130);issueDetails_->setPlaceholderText(QStringLiteral("选择问题查看原始值、来源位置和处理结论。记录结论不会自动修改数据；需要更正数据时请重新导入。"));reviewLayout->addWidget(issueDetails_);tabs_->addTab(reviewPage,QStringLiteral("待核对"));
     split->addWidget(right);split->setStretchFactor(0,0);split->setStretchFactor(1,1);split->setSizes({280,1000});
     modeTabs_=new QTabWidget(this);modeTabs_->setObjectName("modeTabs");apiDemo_=new ApiDemoWidget;apiDemo_->setObjectName("apiDemo");modeTabs_->addTab(apiDemo_,QStringLiteral("接口代码演示"));modeTabs_->addTab(main,QStringLiteral("资料管理"));setCentralWidget(modeTabs_);
@@ -313,8 +323,45 @@ void MainWindow::finishImport(bool ok,const ImportReport& r,const std::string& e
     box.exec();tabs_->setCurrentIndex(r.review||r.failed?4:3);
 }
 long long MainWindow::selectedSourceId()const{if(tabs_->currentIndex()==4){int row=issuesTable_->currentRow();return row>=0&&row<static_cast<int>(issues_.size())?issues_[row].sourceId:0;}if(tabs_->currentIndex()==3){int row=sourcesTable_->currentRow();return row>=0&&row<static_cast<int>(sources_.size())?sources_[row].id:0;}const auto* e=currentEntry();return e?e->sourceId:0;}
-void MainWindow::openSource(){if(!ready())return;auto id=selectedSourceId();if(!id){showError("请先选择一条有来源的资料或来源记录。");return;}std::string path,error;if(!service_.sourcePath(id,path,error)){showError(error);return;}QString file=q(path);if(QDir::isRelativePath(file))file=QDir(q(service_.projectPath())).filePath(file);if(!QFileInfo::exists(file)){showError("来源文件不存在，请检查文件是否已移动。");return;}if(!QDesktopServices::openUrl(QUrl::fromLocalFile(file)))showError("系统未能打开该文件，请检查是否安装了相应阅读软件。");}
-void MainWindow::showDocument(){if(!ready())return;auto id=selectedSourceId();if(!id){showError("请先选择有来源的资料。");return;}std::string text,error;if(!service_.readDocument(id,text,error)){showError(error);return;}auto* dialog=new QDialog(this);dialog->setAttribute(Qt::WA_DeleteOnClose);dialog->setWindowTitle(QStringLiteral("已提取的报告正文"));dialog->resize(800,620);auto* layout=new QVBoxLayout(dialog);auto* view=new QPlainTextEdit;view->setReadOnly(true);view->setPlainText(text.empty()?QStringLiteral("此文件尚未提取正文。可使用“打开来源”查看原文件；这不表示原文件没有内容。"):q(text));layout->addWidget(view);dialog->show();}
+void MainWindow::openSource(){if(!ready())return;auto id=selectedSourceId();if(!id){showError("请先选择一条有来源的资料或来源记录。");return;}std::string path,error;if(!service_.sourcePath(id,path,error)){showError(error);return;}QString file=q(path);if(QDir::isRelativePath(file))file=QDir(q(service_.projectPath())).filePath(file);if(!QFileInfo::exists(file)){showError("来源文件不存在，请检查文件是否已移动。");return;}if (QFileInfo(file).suffix().compare("json", Qt::CaseInsensitive) == 0) {
+        QString readError;
+        const auto bytes = readWellTopsFile(file, readError);
+        if (!bytes.isEmpty()) {
+            QString originalName = QFileInfo(file).fileName();
+            std::string body;
+            if (service_.readDocument(id, body, error)) {
+                const auto metadata = QJsonDocument::fromJson(QByteArray::fromStdString(body)).object();
+                originalName = metadata.value("resourceName").toString(originalName);
+            }
+            if (auto* preview = wellTopsPreview(this, bytes, originalName)) {
+                preview->show();
+                return;
+            }
+        }
+    }
+    if(!QDesktopServices::openUrl(QUrl::fromLocalFile(file)))showError("系统未能打开该文件，请检查是否安装了相应阅读软件。");}
+QDialog* MainWindow::openWellTopsFile(const QString& path, QString& error) {
+    const auto bytes = readWellTopsFile(path, error);
+    if (bytes.isEmpty()) return nullptr;
+    auto* dialog = wellTopsPreview(this, bytes, QFileInfo(path).fileName());
+    if (dialog) dialog->show();
+    else error = QStringLiteral("未识别到井分层 JSON 记录。");
+    return dialog;
+}
+void MainWindow::showDocument(){if(!ready())return;auto id=selectedSourceId();if(!id){showError("请先选择有来源的资料。");return;}std::string text,error;if(!service_.readDocument(id,text,error)){showError(error);return;}
+    std::string path;
+    if (service_.sourcePath(id, path, error)) {
+        const auto name = QFileInfo(q(path)).fileName();
+        if (auto* preview = wellTopsPreview(this, QByteArray::fromStdString(text), name)) {
+            preview->show();
+            return;
+        }
+        if (text.empty() && name.endsWith(".json", Qt::CaseInsensitive)) {
+            QString readError;
+            if (openWellTopsFile(q(path), readError)) return;
+        }
+    }
+    auto* dialog=new QDialog(this);dialog->setAttribute(Qt::WA_DeleteOnClose);dialog->setWindowTitle(QStringLiteral("已提取的报告正文"));dialog->resize(800,620);auto* layout=new QVBoxLayout(dialog);auto* view=new QPlainTextEdit;view->setReadOnly(true);view->setPlainText(text.empty()?QStringLiteral("此文件尚未提取正文。可使用“打开来源”查看原文件；这不表示原文件没有内容。"):q(text));layout->addWidget(view);dialog->show();}
 void MainWindow::backupDatabase(){if(!ready()||!requireIdle())return;const QString path=QFileDialog::getSaveFileName(this,QStringLiteral("备份业务数据库"),QDir(q(service_.projectPath())).filePath("data-backup.sqlite"),"SQLite (*.sqlite)");if(path.isEmpty())return;std::string error;if(!service_.backupDatabase(u(path),error)){showError(error);return;}QMessageBox::information(this,QStringLiteral("备份完成"),QStringLiteral("数据库已备份。图片、原始资料和外部地震文件需要随工区另行保存。"));}
 
 void MainWindow::observeWorker(){auto* task=worker_;connect(task,&QThread::finished,this,[this,task]{if(worker_==task)worker_=nullptr;task->deleteLater();if(closeWhenIdle_)close();});task->start();}

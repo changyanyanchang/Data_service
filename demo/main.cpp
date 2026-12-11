@@ -16,6 +16,7 @@
 #include <QSaveFile>
 #include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QPointer>
 #include <QCheckBox>
 #include <QAction>
 #include <QComboBox>
@@ -26,6 +27,7 @@ int main(int argc,char** argv){
     QCoreApplication::setApplicationName("paleo-data-demo");
     QCoreApplication::setOrganizationName("PaleoDataPrototype");
     QCommandLineParser parser;parser.setApplicationDescription(QStringLiteral("多源数据服务平台 · 独立原型演示"));parser.addHelpOption();
+    parser.addOption({"well-tops",QStringLiteral("在井分层表格中打开 JSON 原件"),"json"});
     parser.addOption({"project",QStringLiteral("打开现有工区目录"),"directory"});
 #ifdef PDS_ENABLE_LOCAL_VDB_WINDOW
     parser.addOption({"local-vdb-state",QStringLiteral("连接指定状态目录的本地 VDB 模拟平台"),"directory"});
@@ -81,6 +83,12 @@ int main(int argc,char** argv){
     if(parser.isSet("slice-io")){auto* control=window.apiDemo()->findChild<QComboBox*>("apiSliceIoMode");int index=control->findData(parser.value("slice-io"));if(index<0)return 4;control->setCurrentIndex(index);}
     if(parser.isSet("no-slice-cache"))window.apiDemo()->findChild<QCheckBox*>("apiSliceCache")->setChecked(false);
     if(parser.isSet("slice-timings"))window.apiDemo()->findChild<QCheckBox*>("apiSliceTimings")->setChecked(true);
+    QPointer<QDialog> wellTops;
+    if (parser.isSet("well-tops")) {
+        QString error;
+        wellTops = window.openWellTopsFile(parser.value("well-tops"), error);
+        if (!wellTops) { qWarning().noquote() << error; return 4; }
+    }
     auto saveText=[](const QString& path,const QString& value){QDir().mkpath(QFileInfo(path).absolutePath());QSaveFile file(path);const auto bytes=value.toUtf8();return file.open(QIODevice::WriteOnly)&&file.write(bytes)==bytes.size()&&file.commit();};
     if(parser.isSet("export-code")&&!saveText(parser.value("export-code"),window.apiDemo()->generatedCode()))return 6;
     if(parser.isSet("tutorial-case")){
@@ -89,11 +97,11 @@ int main(int argc,char** argv){
         auto* dialog=window.findChild<QDialog*>("tutorialHelp");if(!dialog)return 4;
         auto* choice=dialog->findChild<QComboBox*>("tutorialChoice");if(!choice||index<0||index>=choice->count())return 4;choice->setCurrentIndex(index);
     }
-    auto finish=[&app,&window,&parser,saveText](bool success){
+    auto finish=[&app,&window,&parser,saveText,wellTops](bool success){
         bool saved=true;if(parser.isSet("export-result"))saved=saveText(parser.value("export-result"),window.apiDemo()->lastResultJson());
         if(parser.isSet("code-tab"))window.apiDemo()->findChild<QTabWidget*>("apiCodeTabs")->setCurrentIndex(parser.value("code-tab").toInt());
         if(parser.isSet("result-tab"))window.apiDemo()->findChild<QTabWidget*>("apiResultTabs")->setCurrentIndex(parser.value("result-tab").toInt());
-        if(parser.isSet("smoke-ui")){const auto output=parser.value("smoke-ui");QDir().mkpath(QFileInfo(output).absolutePath());QWidget* capture=&window;if(parser.isSet("tutorial-case")){if(auto* dialog=window.findChild<QDialog*>("tutorialHelp"))capture=dialog;}saved=capture->grab().save(output)&&saved;qInfo()<<"UI screenshot"<<output<<saved;app.exit(!success?5:saved?0:3);}
+        if(parser.isSet("smoke-ui")){const auto output=parser.value("smoke-ui");QDir().mkpath(QFileInfo(output).absolutePath());if(parser.isSet("well-tops") && !wellTops){app.exit(3);return;}QWidget* capture=wellTops ? static_cast<QWidget*>(wellTops.data()) : static_cast<QWidget*>(&window);if(parser.isSet("tutorial-case")){if(auto* dialog=window.findChild<QDialog*>("tutorialHelp"))capture=dialog;}saved=capture->grab().save(output)&&saved;qInfo()<<"UI screenshot"<<output<<saved;app.exit(!success?5:saved?0:3);}
     };
     if(parser.isSet("run-example")){
         window.showApiDemo();QObject::connect(window.apiDemo(),&ApiDemoWidget::runFinished,&window,[&window,finish](bool success){QTimer::singleShot(250,&window,[finish,success]{finish(success);});});

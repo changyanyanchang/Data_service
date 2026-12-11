@@ -13,6 +13,7 @@ public:
     explicit MainWindow(QWidget* parent=nullptr,WorkstationLauncher workstation={},WorkstationLauncher localWorkstation={});
     ~MainWindow() override;
     bool openProjectPath(const QString& path, bool showFailureDialog=true);
+    QDialog* openWellTopsFile(const QString& path, QString& error);
     void selectKind(const QString& kind);
     void showApiDemo(const QString& example=QString());
     void showDataManager();
