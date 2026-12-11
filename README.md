@@ -112,3 +112,20 @@ if (service.readCurveSlice(curveId, paleo::data::Missing,
 原始数值与来源信息保留；不把所有负数当成异常。单位、坐标系、深度基准和时深约定不根据数值猜测。未知或冲突的信息进入核对流程。专有文档、媒体和归档文件可能仅登记路径，登记成功不表示已经解析其中的全部内容。
 
 本原型不包含通用 OCR、自动地质解释模型或完整地震处理系统。第三方组件保留各自来源和许可声明，见 [第三方组件说明](THIRD_PARTY_NOTICES.md) 和 `vendor` 中的说明文件。
+
+## VDB 交换引擎（可选组件）
+
+`PDS_BUILD_VDB=ON` 编出静态库 `Paleo::vdb_exchange`：VDB V2.7 协议传输（取票、证书固定、下载、上传、分片）、离线字段目录（A01/A02）和 JSON/LAS/SEG-Y 编解码。对象库、任务库与工作站代理不在本组件内。它公开链接 `paleo_data_service`，要求 C++20。
+
+```cmake
+target_link_libraries(your_target PRIVATE Paleo::vdb_exchange)
+```
+
+随源码一起构建时直接链接上面的目标。`PDS_INSTALL=ON` 时它随 SDK 安装，使用方写 `find_package(PaleoDataService COMPONENTS vdb_exchange REQUIRED)`（需要 Qt Network）。
+
+- 连接参数在 `paleo_data/vdb_transport.h` 的 `TransportSettings`。`helperPort` 是本机取票代理端口，默认 9876；`DevelopmentHttp` 只用于本机回环 HTTP，现场用 `SiteHttps` 并提供根证书与下级 CA。
+- `Transport::setCancelCheck` 在数据块之间和等待应答期间轮询。取消抛 `TransportError`，`kind()` 为 `TransportFailure::Cancelled`，不发布半成品文件。谓词在通道线程上、请求的事件循环里执行：要便宜，不抛异常，不回调 `Transport`。
+- `submit()` 的提交请求在途时失败或被取消，抛 `TransportError`，`kind()` 为 `TransportFailure::SubmissionUnknown`：平台可能已经受理，重试前先对账。
+- JSON 读写用标准档案：`vdbStandardCodecProfile(typeCode, profile)`（`paleo_data/vdb_codec.h`）给出“每资源一个记录数组、ISO 日期、必填以字段目录为准”的档案；字段键名、类型、精度和枚举由目录校验。
+
+配置时加 `-DPDS_BUILD_VDB=ON -DPDS_BUILD_TESTS=ON`，运行 `ctest -R vdb_ --output-on-failure`。
