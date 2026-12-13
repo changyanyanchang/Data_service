@@ -1,5 +1,6 @@
 // 层：数据（文件解析）；原始文件只读，字段与数值不依赖 SQL/UI。
 #include "paleo_data/parser.h"
+#include "parsers/vdb_binary_readers.h"
 #include <QFile>
 #include <QFileInfo>
 #include <QTextStream>
@@ -274,9 +275,11 @@ ParsedFile parseCsv(ParsedFile out,QTextStream& input,const ParseOptions& option
     if(options.depthUnit.empty())addIssue(out,"DEPTH_UNIT_UNKNOWN","来源未明确深度单位；保留原数值，待确认后再开展需单位的业务",0,false);
     finish(out,QStringLiteral("读取 %1 行，%2 口井；原值与来源保留").arg(dataRows).arg(out.wells.size()));return out;
 }
-ParsedFile parseLas(ParsedFile out,QTextStream& input,const ParseOptions& options,const CancelCheck& cancelled) {
+ParsedFile parseLas(ParsedFile out,QTextStream& input,const ParseOptions& options,const CancelCheck& cancelled,
+                    bool requireVdbLas2 = false) {
     out.kind="logs";QString section,wellName;QStringList mnemonics,units;std::vector<std::vector<double>> rows;
     bool wrapped=false;int physical=0;double nullValue=-999.25;bool declaredNull=false;
+    bool hasLas2Version=false,hasWrap=false;
     QString headerDepthUnit;QStringList pending;std::vector<int> pendingRows;
     const QRegularExpression item("^\\s*([^\\s.]+)\\s*\\.([^\\s:]*)\\s*([^:]*)(?::(.*))?$");
     while(!input.atEnd()) {
@@ -288,33 +291,71 @@ ParsedFile parseLas(ParsedFile out,QTextStream& input,const ParseOptions& option
             const auto cells=line.split(QRegularExpression("\\s+"),Qt::SkipEmptyParts);
             if(!wrapped&&cells.size()!=mnemonics.size())return fail(std::move(out),QStringLiteral("LAS 第 %1 行样点列数与曲线定义不一致").arg(physical));
             pending.append(cells);
-            while(pending.size()>=mnemonics.size()){std::vector<double> values;values.reserve(mnemonics.size());for(int i=0;i<mnemonics.size();++i){bool bad=false;values.push_back(number(pending[i],true,&bad));if(bad)addIssue(out,"NON_NUMERIC_CURVE","LAS 数值无效，保留缺失样点",physical,false,pending[i]);}rows.push_back(std::move(values));pending=pending.mid(mnemonics.size());}
+            while(pending.size()>=mnemonics.size()){
+                std::vector<double> values;values.reserve(mnemonics.size());
+                for(int i=0;i<mnemonics.size();++i){
+                    bool bad=false;
+                    const auto sample=number(pending[i],true,&bad);
+                    if(requireVdbLas2 && !std::isfinite(sample))return fail(std::move(out),
+                        QStringLiteral("LAS 第 %1 行含无法按有限数值或声明的空值解析的样点").arg(physical));
+                    values.push_back(sample);
+                    if(bad)addIssue(out,"NON_NUMERIC_CURVE","LAS 数值无效，保留缺失样点",physical,false,pending[i]);
+                }
+                rows.push_back(std::move(values));pending=pending.mid(mnemonics.size());
+            }
             continue;
         }
         const auto match=item.match(line);if(!match.hasMatch())continue;
         const QString mnemonic=match.captured(1).toUpper(),unit=match.captured(2),value=match.captured(3).trimmed();
-        if(section=="V"&&mnemonic=="WRAP")wrapped=value.compare("YES",Qt::CaseInsensitive)==0;
+        if(requireVdbLas2 && section=="V" && mnemonic=="VERS") {
+            bool ok=false;
+            if(value.toDouble(&ok)!=2.0 || !ok)
+                return fail(std::move(out),"VDB 测井曲线要求 LAS 2.0");
+            hasLas2Version=true;
+        }
+        if(section=="V"&&mnemonic=="WRAP"){
+            bool yes=value.compare("YES",Qt::CaseInsensitive)==0;
+            if(requireVdbLas2 && ((!yes && value.compare("NO",Qt::CaseInsensitive)!=0) || (hasWrap && wrapped!=yes)))
+                return fail(std::move(out),"VDB LAS 的 WRAP 声明无效或相互矛盾");
+            wrapped=yes;hasWrap=true;
+        }
         if(section=="W"&&mnemonic=="WELL"){
+            if(requireVdbLas2 && !wellName.isEmpty() && wellName!=value)
+                return fail(std::move(out),"VDB LAS 的 WELL 声明相互矛盾");
             wellName=value;
             // Some LAS 1.2 exports put a literal WELL label before ':' and the actual name after it.
-            if(value.compare("WELL",Qt::CaseInsensitive)==0&&!wellToken(match.captured(4)).isEmpty())wellName=match.captured(4).trimmed();
+            if(!requireVdbLas2 && value.compare("WELL",Qt::CaseInsensitive)==0&&!wellToken(match.captured(4)).isEmpty())wellName=match.captured(4).trimmed();
         }
-        if(section=="W"&&mnemonic=="NULL"){bool bad=false;nullValue=number(value,true,&bad);declaredNull=!bad&&std::isfinite(nullValue);if(!declaredNull)return fail(std::move(out),"LAS NULL 声明不是有限数值");}
+        if(section=="W"&&mnemonic=="NULL"){
+            bool bad=false;const double declared=number(value,true,&bad);
+            if(bad || !std::isfinite(declared))return fail(std::move(out),"LAS NULL 声明不是有限数值");
+            if(requireVdbLas2 && declaredNull && nullValue!=declared)return fail(std::move(out),"VDB LAS 的 NULL 声明相互矛盾");
+            nullValue=declared;declaredNull=true;
+        }
         if(section=="C"){mnemonics<<match.captured(1);units<<unit;}
     }
     if(!pending.empty())return fail(std::move(out),"LAS 包装记录在文件末尾不完整");
+    if(requireVdbLas2 && (!hasLas2Version || (wellName.trimmed().isEmpty() && options.wellNameOverride.empty())))
+        return fail(std::move(out),"VDB LAS 缺少 2.0 版本或井名声明");
     if(rows.empty()||mnemonics.size()<2)return fail(std::move(out),"LAS 没有曲线样点");
     QString fileStem=QFileInfo(q(out.path)).completeBaseName();
     fileStem.remove(QRegularExpression("(?<=\\d)MAIN$",QRegularExpression::CaseInsensitiveOption));
     fileStem.remove(QRegularExpression("_2DNMR$",QRegularExpression::CaseInsensitiveOption));
-    const QString fileWell=wellToken(fileStem);
-    QString actual=q(canonicalWellName(s(wellName)));if(actual.isEmpty())actual=fileWell;
-    if(!options.wellNameOverride.empty())actual=q(canonicalWellName(options.wellNameOverride));
+    const QString fileWell=requireVdbLas2 ? QString{} : wellToken(fileStem);
+    QString actual=requireVdbLas2 ? wellName : q(canonicalWellName(s(wellName)));
+    if(actual.isEmpty())actual=fileWell;
+    if(requireVdbLas2 && !options.wellNameOverride.empty()) {
+        if(!actual.isEmpty() && actual!=q(options.wellNameOverride))
+            return fail(std::move(out),"VDB LAS 井名与已确认的工区绑定不符");
+        actual=q(options.wellNameOverride);
+    } else if(!options.wellNameOverride.empty())actual=q(canonicalWellName(options.wellNameOverride));
     else if(!fileWell.isEmpty()&&!actual.isEmpty()&&fileWell!=actual){addIssue(out,"WELL_NAME_CONFLICT","LAS WELL 与文件名井号冲突，需显式指定归属后导入",0,true,wellName);finish(out,"井归属待核对，尚未生成井数据");return out;}
     if(actual.isEmpty())return fail(std::move(out),"LAS 未提供井名，需要指定井名映射");
     int depth=-1;for(int i=0;i<mnemonics.size();++i)if(mnemonics[i].compare("DEPT",Qt::CaseInsensitive)==0||mnemonics[i].compare("DEPTH",Qt::CaseInsensitive)==0||mnemonics[i].compare("MD",Qt::CaseInsensitive)==0){depth=i;break;}
     if(depth<0)return fail(std::move(out),"LAS 未识别到深度曲线，不能默认使用第一列");
-    WellDataset well=makeWell(actual,out.path,options);LogSet set;set.logSetName=s(QFileInfo(q(out.path)).completeBaseName());set.sourceFile=out.path;
+    WellDataset well=makeWell(actual,out.path,options);LogSet set;
+    if(!requireVdbLas2)set.logSetName=s(QFileInfo(q(out.path)).completeBaseName());
+    set.sourceFile=out.path;
     set.depthInfo.depthUnit=s(units[depth]);if(set.depthInfo.depthUnit.empty())set.depthInfo.depthUnit=options.depthUnit;
     // The LAS depth selector above only accepts MD/DEPT/DEPTH. All are the
     // measured-depth index contract; preserve its declared unit independently.
@@ -331,6 +372,21 @@ ParsedFile parseLas(ParsedFile out,QTextStream& input,const ParseOptions& option
     if(options.depthUnit.empty()&&units[depth].isEmpty())addIssue(out,"DEPTH_UNIT_UNKNOWN","LAS 深度单位未声明",0,false);
     finish(out,QStringLiteral("读取 LAS %1 个样点、%2 条曲线").arg(rows.size()).arg(columns.size()));return out;
 }
+}
+
+ParsedFile detail::parseVdbLas2(const std::string& path, const std::string& boundWellName, const CancelCheck& cancelled) {
+    ParsedFile out;
+    out.path=path;
+    QFile file(q(path));
+    if(!file.open(QIODevice::ReadOnly)) return fail(std::move(out),file.errorString());
+    QTextStream input(&file);
+    input.setEncoding(QStringConverter::Utf8);
+    input.setAutoDetectUnicode(true);
+    ParseOptions options;
+    options.wellNameOverride=boundWellName;
+    auto result=parseLas(std::move(out),input,options,cancelled,true);
+    for(auto& well : result.wells) well.wellbore.wellboreName.clear();
+    return result;
 }
 
 std::string canonicalWellName(const std::string& text) {

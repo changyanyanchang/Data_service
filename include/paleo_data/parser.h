@@ -51,6 +51,7 @@ struct ParsedFile {
     std::vector<GeologicalMap> maps;
     std::vector<SourceTable> sourceTables;
     std::vector<ParseIssue> issues;
+    std::vector<SeismicInterpretation> seismicInterpretations;
 };
 using CancelCheck = std::function<bool()>;
 // Parsing layer: no SQL and no UI, all strings UTF-8. Original file is never changed.
