@@ -78,6 +78,30 @@ static bool ensureFileGraphSchema(ProjectStore& st,std::string& error){
     for(const auto& sql:statements)if(!st.exec(sql,{},error)){st.rollback();return false;}
     if(!st.commit(error)){st.rollback();return false;}return true;
 }
+static bool ensureHorizonHierarchySchema(ProjectStore& st,std::string& error){
+    QSqlQuery existing;
+    if(!st.exec("SELECT value FROM ds_meta WHERE key='horizon_hierarchy_schema'",{},error,&existing))return false;
+    if(existing.next()&&existing.value(0).toString()=="1")return true;
+    existing.finish();
+    QSqlQuery info;bool hasLevel=false,hasTop=false,hasBot=false,hasIdx=false;
+    if(!st.exec("PRAGMA table_info(horizons)",{},error,&info))return false;
+    while(info.next()){
+        const auto col=info.value(1).toString();
+        if(col=="level")hasLevel=true;
+        else if(col=="parent_top")hasTop=true;
+        else if(col=="parent_bottom")hasBot=true;
+        else if(col=="source_index")hasIdx=true;
+    }
+    info.finish();
+    if(!st.begin(error))return false;
+    if((!hasLevel&&!st.exec("ALTER TABLE horizons ADD COLUMN level INTEGER NOT NULL DEFAULT 1",{},error))||
+       (!hasTop&&!st.exec("ALTER TABLE horizons ADD COLUMN parent_top TEXT DEFAULT ''",{},error))||
+       (!hasBot&&!st.exec("ALTER TABLE horizons ADD COLUMN parent_bottom TEXT DEFAULT ''",{},error))||
+       (!hasIdx&&!st.exec("ALTER TABLE horizons ADD COLUMN source_index INTEGER NOT NULL DEFAULT 0",{},error))||
+       !st.exec("INSERT OR REPLACE INTO ds_meta(key,value) VALUES('horizon_hierarchy_schema','1')",{},error)||
+       !st.commit(error)){st.rollback();return false;}
+    return true;
+}
 static bool ensureCoordinateSystemSchema(ProjectStore& st,std::string& error){
     QSqlQuery existing;
     if(!st.exec("SELECT value FROM ds_meta WHERE key='coordinate_system_schema'",{},error,&existing))return false;
@@ -120,7 +144,7 @@ bool ProjectStore::open(const QString& directory,bool create,const QString& proj
             while(r.next())if(r.value(1).toString()=="sheet")hasSheet=true;r.finish();
             if((!hasSheet&&!exec("ALTER TABLE log_sets ADD COLUMN sheet TEXT DEFAULT ''",{},error))||!commit(error)){rollback();return false;}
         }
-        if(!ensureImportPerformanceSchema(*this,error)||!ensureFileGraphSchema(*this,error)||!ensureCoordinateSystemSchema(*this,error)||!interpretation::ensureSchema(*this,error)||!ensureObjectRevisionSchema(*this,error)||(!journalReady&&!ensureModelChangeJournal(*this,error))){close();return false;}return true;
+        if(!ensureImportPerformanceSchema(*this,error)||!ensureFileGraphSchema(*this,error)||!ensureCoordinateSystemSchema(*this,error)||!ensureHorizonHierarchySchema(*this,error)||!interpretation::ensureSchema(*this,error)||!ensureObjectRevisionSchema(*this,error)||(!journalReady&&!ensureModelChangeJournal(*this,error))){close();return false;}return true;
     }
     const QString schema=QString::fromUtf8(R"SQL(
 CREATE TABLE ds_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);
@@ -138,7 +162,7 @@ CREATE TABLE samples(id INTEGER PRIMARY KEY AUTOINCREMENT,table_id INTEGER REFER
 CREATE TABLE measurements(id INTEGER PRIMARY KEY AUTOINCREMENT,sample_id INTEGER REFERENCES samples(id) ON DELETE CASCADE,name TEXT,unit TEXT,value REAL,original_text TEXT);
 CREATE TABLE well_objects(id INTEGER PRIMARY KEY AUTOINCREMENT,well_id INTEGER REFERENCES wells(id),source_id INTEGER REFERENCES sources(id),kind TEXT,name TEXT,payload TEXT);
 CREATE TABLE volumes(id INTEGER PRIMARY KEY AUTOINCREMENT,source_id INTEGER REFERENCES sources(id),name TEXT,path TEXT,format TEXT,amplitude_unit TEXT,geometry TEXT,sampling TEXT);
-CREATE TABLE horizons(id INTEGER PRIMARY KEY AUTOINCREMENT,source_id INTEGER REFERENCES sources(id),name TEXT,volume_id INTEGER REFERENCES volumes(id),crs TEXT,unit TEXT,time_unit TEXT,time_type TEXT,time_reference TEXT);
+CREATE TABLE horizons(id INTEGER PRIMARY KEY AUTOINCREMENT,source_id INTEGER REFERENCES sources(id),name TEXT,volume_id INTEGER REFERENCES volumes(id),crs TEXT,unit TEXT,time_unit TEXT,time_type TEXT,time_reference TEXT,level INTEGER NOT NULL DEFAULT 1,parent_top TEXT DEFAULT '',parent_bottom TEXT DEFAULT '',source_index INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE horizon_points(id INTEGER PRIMARY KEY AUTOINCREMENT,horizon_id INTEGER REFERENCES horizons(id) ON DELETE CASCADE,seq INTEGER,inline_no INTEGER,crossline_no INTEGER,x REAL,y REAL,z REAL);
 CREATE INDEX horizon_line ON horizon_points(horizon_id,inline_no,crossline_no);
 CREATE INDEX horizon_order ON horizon_points(horizon_id,seq);
@@ -150,7 +174,7 @@ CREATE TABLE source_cells(table_id INTEGER REFERENCES source_tables(id) ON DELET
 CREATE TABLE changes(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT,entity_id INTEGER,description TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);
 )SQL");
     if(!begin(error))return false;for(auto statement:schema.split(';',Qt::SkipEmptyParts)){statement=statement.trimmed();if(statement.isEmpty())continue;if(!exec(statement,{},error)){rollback();return false;}}
-    if(!exec("INSERT INTO ds_meta VALUES('schema_version','1'),('project_name',?)",{projectName},error)||!commit(error)){rollback();return false;}name=projectName;dir.mkpath("sources");dir.mkpath("images");dir.mkpath("exports");if(!ensureImportPerformanceSchema(*this,error)||!ensureFileGraphSchema(*this,error)||!ensureCoordinateSystemSchema(*this,error)||!interpretation::ensureSchema(*this,error)||!ensureObjectRevisionSchema(*this,error)||!ensureModelChangeJournal(*this,error)){close();return false;}return true;
+    if(!exec("INSERT INTO ds_meta VALUES('schema_version','1'),('project_name',?)",{projectName},error)||!commit(error)){rollback();return false;}name=projectName;dir.mkpath("sources");dir.mkpath("images");dir.mkpath("exports");if(!ensureImportPerformanceSchema(*this,error)||!ensureFileGraphSchema(*this,error)||!ensureCoordinateSystemSchema(*this,error)||!ensureHorizonHierarchySchema(*this,error)||!interpretation::ensureSchema(*this,error)||!ensureObjectRevisionSchema(*this,error)||!ensureModelChangeJournal(*this,error)){close();return false;}return true;
 }
 bool ProjectStore::ensureWell(const WellInfo& w,long long& id,std::string& e){
     if(w.wellName.empty()){e="井名为空，不能保存";return false;}QSqlQuery r;

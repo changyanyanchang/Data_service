@@ -16,7 +16,7 @@ QByteArray bytes(const QJsonObject& o){return QJsonDocument(o).toJson(QJsonDocum
 bool parse(const QByteArray& payload,const QString& expected,QJsonObject& out,std::string& error){
     out={};if(digest(payload)!=expected){error="解释数据校验失败";return false;}
     QJsonParseError pe;const auto d=QJsonDocument::fromJson(payload,&pe);
-    if(pe.error!=QJsonParseError::NoError||!d.isObject()||(d.object().value("schema").toInt()!=1&&d.object().value("schema").toInt()!=2)){error="解释数据格式或版本不受支持";return false;}
+    if(pe.error!=QJsonParseError::NoError||!d.isObject()||(d.object().value("schema").toInt()<1||d.object().value("schema").toInt()>3)){error="解释数据格式或版本不受支持";return false;}
     out=d.object();return true;
 }
 bool ensureSchema(ProjectStore& st,std::string& error){
@@ -97,6 +97,10 @@ QJsonObject write(const InterpretationClusterMember& v){QJsonObject o;I(wellId);
 void read(const QJsonObject& o,InterpretationClusterMember& v){RI(wellId);v.group=o["group"].toInt();RB(manual);}
 QJsonObject write(const InterpretationRun& v){QJsonObject o;S(id);S(kind);S(status);S(created);S(completed);S(inputFingerprint);S(snapshotId);S(parametersJson);S(diagnosticsJson);return o;}
 void read(const QJsonObject& o,InterpretationRun& v){RS(id);RS(kind);RS(status);RS(created);RS(completed);RS(inputFingerprint);RS(snapshotId);RS(parametersJson);RS(diagnosticsJson);}
+QJsonObject write(const InterpretationLinkEndpoint& v){QJsonObject o;o["wellId"]=QString::number(v.wellId);S(type);S(objectId);N(depth);return o;}
+void read(const QJsonObject& o,InterpretationLinkEndpoint& v){v.wellId=integer(o.value("wellId"));RS(type);RS(objectId);RN(depth);}
+QJsonObject write(const InterpretationLink& v){QJsonObject o;S(id);S(name);o["left"]=write(v.left);o["right"]=write(v.right);S(status);S(source);N(score);N(controlOffset);B(locked);B(dangling);S(reviewReason);S(level);S(runId);return o;}
+void read(const QJsonObject& o,InterpretationLink& v){RS(id);RS(name);read(o["left"].toObject(),v.left);read(o["right"].toObject(),v.right);RS(status);RS(source);RN(score);RN(controlOffset);RB(locked);RB(dangling);RS(reviewReason);RS(level);if(o.contains("runId"))RS(runId);}
 template<class T> QJsonArray objects(const std::vector<T>& a){QJsonArray out;for(const auto& v:a)out.append(write(v));return out;}
 template<class T> void readObjects(const QJsonValue& a,std::vector<T>& out){out.clear();for(const auto& n:a.toArray()){T v;read(n.toObject(),v);out.push_back(std::move(v));}}
 QJsonObject write(const CorrelationWellInput& v){QJsonObject o;I(wellId);I(curveId);I(logSetId);I(timeDepthId);I(trajectoryId);o["well"]=write(v.well);o["depthInfo"]=depthJson(v.depthInfo);o["log"]=write(v.log);o["timeDepth"]=write(v.timeDepth);o["survey"]=write(v.survey);o["positions"]=objects(v.positions);o["markers"]=objects(v.markers);S(inputFingerprint);S(sourceRefsJson);B(confirmedVertical);SS(warnings);o["surveyDepthInfo"]=depthJson(v.surveyDepthInfo);D(rawLogValues);o["sourceQuality"]=flags(v.sourceQuality);B(processed);I(intervalTrackId);o["manualTrack"]=write(v.manualTrack);I(formationTrackId);o["formationTrack"]=write(v.formationTrack);I(manualLevel3TrackId);o["manualLevel3Track"]=write(v.manualLevel3Track);D(logTvdValues);D(logTvdssValues);return o;}
@@ -121,8 +125,8 @@ QJsonObject encode(const InterpretationTemplate& v){QJsonObject o{{"schema",1}};
 bool decode(const QJsonObject& o,InterpretationTemplate& v,std::string& error){v={};RS(id);RS(version);RS(name);RS(status);RS(sourceRevision);RI(referenceWellId);readObjects(o["segments"],v.segments);RS(sourceReconciliationJson);return validate(v,error);}
 QJsonObject encode(const InterpretationClustering& v){QJsonObject o{{"schema",1}};S(id);S(version);S(name);S(inputFingerprint);S(method);S(parametersJson);o["members"]=objects(v.members);return o;}
 bool decode(const QJsonObject& o,InterpretationClustering& v,std::string& error){v={};RS(id);RS(version);RS(name);RS(inputFingerprint);RS(method);RS(parametersJson);readObjects(o["members"],v.members);return validate(v,error);}
-QJsonObject encode(const InterpretationDocument& v){QJsonObject o{{"schema",1}};S(id);S(name);S(revision);S(parentRevision);S(projectId);S(created);S(author);S(note);o["profile"]=write(v.profile);o["snapshot"]=encode(v.snapshot);o["wells"]=interpretedWells(v.wells);o["runs"]=objects(v.runs);o["edits"]=objects(v.edits);QJsonArray ts,cs;for(const auto& t:v.templates)ts.append(encode(t));for(const auto& c:v.clusterings)cs.append(encode(c));o["templates"]=ts;o["clusterings"]=cs;S(activeTemplateId);S(activeClusteringId);S(viewStateJson);return o;}
-bool decode(const QJsonObject& o,InterpretationDocument& v,std::string& error){v={};if(!o["wells"].isArray()){error="解释井集合缺失";return false;}RS(id);RS(name);RS(revision);RS(parentRevision);RS(projectId);RS(created);RS(author);RS(note);read(o["profile"].toObject(),v.profile);if(!decode(o["snapshot"].toObject(),v.snapshot,error))return false;for(const auto& n:o["wells"].toArray()){WellInterpretation a;read(n.toObject(),a);v.wells.push_back(std::move(a));}readObjects(o["runs"],v.runs);readObjects(o["edits"],v.edits);for(const auto& n:o["templates"].toArray()){InterpretationTemplate a;if(!decode(n.toObject(),a,error))return false;v.templates.push_back(std::move(a));}for(const auto& n:o["clusterings"].toArray()){InterpretationClustering a;if(!decode(n.toObject(),a,error))return false;v.clusterings.push_back(std::move(a));}RS(activeTemplateId);RS(activeClusteringId);RS(viewStateJson);return validate(v,error);}
+QJsonObject encode(const InterpretationDocument& v){QJsonObject o{{"schema",v.links.empty()?1:3}};S(id);S(name);S(revision);S(parentRevision);S(projectId);S(created);S(author);S(note);o["profile"]=write(v.profile);o["snapshot"]=encode(v.snapshot);o["wells"]=interpretedWells(v.wells);o["runs"]=objects(v.runs);o["edits"]=objects(v.edits);QJsonArray ts,cs;for(const auto& t:v.templates)ts.append(encode(t));for(const auto& c:v.clusterings)cs.append(encode(c));o["templates"]=ts;o["clusterings"]=cs;o["links"]=objects(v.links);S(activeTemplateId);S(activeClusteringId);S(viewStateJson);return o;}
+bool decode(const QJsonObject& o,InterpretationDocument& v,std::string& error){v={};if(!o["wells"].isArray()){error="解释井集合缺失";return false;}RS(id);RS(name);RS(revision);RS(parentRevision);RS(projectId);RS(created);RS(author);RS(note);read(o["profile"].toObject(),v.profile);if(!decode(o["snapshot"].toObject(),v.snapshot,error))return false;for(const auto& n:o["wells"].toArray()){WellInterpretation a;read(n.toObject(),a);v.wells.push_back(std::move(a));}readObjects(o["runs"],v.runs);readObjects(o["edits"],v.edits);for(const auto& n:o["templates"].toArray()){InterpretationTemplate a;if(!decode(n.toObject(),a,error))return false;v.templates.push_back(std::move(a));}for(const auto& n:o["clusterings"].toArray()){InterpretationClustering a;if(!decode(n.toObject(),a,error))return false;v.clusterings.push_back(std::move(a));}if(o.contains("links"))readObjects(o["links"],v.links);RS(activeTemplateId);RS(activeClusteringId);RS(viewStateJson);return validate(v,error);}
 
 bool validate(const InterpretationTemplate& v,std::string& error){
     if(v.id.empty()||v.version.empty()){error="模板必须有稳定 ID 和版本";return false;}std::set<std::string> ids;
@@ -144,6 +148,29 @@ bool validate(const InterpretationDocument& v,std::string& error){
       for(const auto& c:w.cycles){if(c.parentId.empty())continue;auto p=cycles.find(c.parentId);if(p==cycles.end()||p->second->level>=c.level||boundaries.at(c.topBoundaryId)->md<boundaries.at(p->second->topBoundaryId)->md||boundaries.at(c.bottomBoundaryId)->md>boundaries.at(p->second->bottomBoundaryId)->md){error="旋回父子关系或范围无效";return false;}if((boundaries.at(c.topBoundaryId)->md==boundaries.at(p->second->topBoundaryId)->md&&c.topBoundaryId!=p->second->topBoundaryId)||(boundaries.at(c.bottomBoundaryId)->md==boundaries.at(p->second->bottomBoundaryId)->md&&c.bottomBoundaryId!=p->second->bottomBoundaryId)){error="父子旋回重合端点必须共享边界身份";return false;}}
       // Same-level touching intervals must share identity, not duplicate equal-depth picks.
       for(size_t i=0;i<w.cycles.size();++i)for(size_t j=i+1;j<w.cycles.size();++j){const auto& a=w.cycles[i];const auto& b=w.cycles[j];if(a.level!=b.level||a.segmentId!=b.segmentId)continue;const auto at=boundaries.at(a.topBoundaryId)->md,ab=boundaries.at(a.bottomBoundaryId)->md,bt=boundaries.at(b.topBoundaryId)->md,bb=boundaries.at(b.bottomBoundaryId)->md;if(std::max(at,bt)<std::min(ab,bb)){error="同段同级旋回不能重叠";return false;}if((ab==bt&&a.bottomBoundaryId!=b.topBoundaryId)||(bb==at&&b.bottomBoundaryId!=a.topBoundaryId)){error="相邻旋回必须引用同一公共边界";return false;}}
+    }
+    {
+      std::set<std::string> linkIds;
+      for(const auto& link:v.links){
+        if(link.id.empty()||!linkIds.insert(link.id).second){error="连井连接 ID 缺失或重复";return false;}
+        if(link.status!="review"&&link.status!="confirmed"){error="连井连接状态无效";return false;}
+        if(link.source!="algorithm"&&link.source!="manual"){error="连井连接来源无效";return false;}
+        if(link.level!="L3"&&link.level!="L4"&&link.level!="local"){error="连井连接层级无效";return false;}
+        for(const auto* endpoint:{&link.left,&link.right}){
+          if(endpoint->type!="cycles"&&endpoint->type!="boundaries"&&endpoint->type!="depth"){error="连井连接端点类型无效";return false;}
+          const auto well=std::find_if(v.wells.begin(),v.wells.end(),[&](const auto& w){return w.wellId==endpoint->wellId;});
+          if(well==v.wells.end()){error="连井连接端点引用了不存在的井";return false;}
+          if(endpoint->type=="depth"){
+            if(!std::isfinite(endpoint->depth)){error="连井自由深度端点必须有有效深度";return false;}
+            continue;
+          }
+          if(endpoint->objectId.empty()){error="连井对象端点缺少对象 ID";return false;}
+          if(link.dangling)continue;
+          if(endpoint->type=="cycles"){
+            if(!std::any_of(well->cycles.begin(),well->cycles.end(),[&](const auto& c){return c.id==endpoint->objectId;})){error="连井连接引用了不存在的旋回";return false;}
+          }else if(!std::any_of(well->boundaries.begin(),well->boundaries.end(),[&](const auto& b){return b.id==endpoint->objectId;})){error="连井连接引用了不存在的界面";return false;}
+        }
+      }
     }
     for(const auto& t:v.templates)if(!validate(t,error))return false;for(const auto& c:v.clusterings)if(!validate(c,error))return false;
     if(!v.activeTemplateId.empty()&&std::count_if(v.templates.begin(),v.templates.end(),[&](const auto& t){return t.id==v.activeTemplateId;})!=1){error="采用模板必须明确对应一个已保存版本";return false;}

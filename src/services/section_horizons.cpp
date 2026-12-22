@@ -46,6 +46,7 @@ bool DataService::readSectionHorizons(const SectionHorizonQuery& query,SectionHo
         if(stopped())return false;
         if((next.curves.size()+1)*query.columns.size()>8000000){error="层位叠加超出点数预算";return false;}
         SeismicHorizon h;if(!readHorizon(entry.id,0,1,h,error))return false;
+        if(!query.includeSecondary&&h.level!=1)continue;
         if(h.parentVolumeId&&h.parentVolumeId!=query.volumeId)continue;
         const auto skip=[&](const std::string& reason){next.warnings.push_back(h.horizonName+": "+reason);};
         if(h.coordinateSystem!=volume.geometry.coordinateSystem||h.coordinateUnit!=volume.geometry.coordinateUnit){skip("坐标约定与地震体不同");continue;}
@@ -56,13 +57,14 @@ bool DataService::readSectionHorizons(const SectionHorizonQuery& query,SectionHo
         const double scale=(unit=="s"?1000.:1.)*(type=="OWT"?2.:1.);
         GridSampler sampler(store,entry.id,query.interpolationRadius,true,direction);if(!sampler.prepare(error))return false;
         SectionHorizonCurve curve;curve.id="horizon:"+std::to_string(entry.id);curve.name=h.horizonName;curve.horizonId=entry.id;
+        curve.level=h.level;curve.parentTop=h.parentTop;curve.parentBottom=h.parentBottom;
         curve.timesMs.reserve(query.columns.size());
         for(const auto& column:query.columns){
             if(stopped())return false;
             curve.timesMs.push_back(column.present?sampler.sample(column.inlineNumber,column.crosslineNumber,error)*scale:Missing);
             if(!error.empty())return false;
         }
-        if(finiteCurve(curve)){byResource[entry.id]=next.curves.size();next.curves.push_back(std::move(curve));}
+        if(finiteCurve(curve)){if(h.level==1)byResource[entry.id]=next.curves.size();next.curves.push_back(std::move(curve));}
     }
     std::vector<StratigraphicSchemeSummary> schemes;if(!listStratigraphicSchemes(schemes,error))return false;
     const auto selected=std::find_if(schemes.begin(),schemes.end(),[&](const auto& s){return s.id==query.schemeId;});

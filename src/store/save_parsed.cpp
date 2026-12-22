@@ -110,10 +110,21 @@ bool ProjectStore::saveParsed(long long sourceId,const ParsedFile& file,const Pa
     for(const auto& v:file.volumes){QJsonObject g{{"traceCount",double(v.geometry.traceCount)},{"inlineMin",v.geometry.inlineMin},{"inlineMax",v.geometry.inlineMax},{"crosslineMin",v.geometry.crosslineMin},{"crosslineMax",v.geometry.crosslineMax},{"crs",q(v.geometry.coordinateSystem)},{"unit",q(v.geometry.coordinateUnit)}};QJsonObject sampling{{"sampleCount",v.sampling.sampleCount},{"firstTime",QJsonValue::fromVariant(number(v.sampling.firstTime))},{"sampleInterval",QJsonValue::fromVariant(number(v.sampling.sampleInterval))},{"timeUnit",q(v.sampling.timeUnit)},{"timeType",q(v.sampling.timeType)},{"timeReference",q(v.sampling.timeReference)}};
         if(!exec("INSERT INTO volumes(source_id,name,path,format,amplitude_unit,geometry,sampling) VALUES(?,?,?,?,?,?,?)",{sourceId,q(v.volumeName),q(v.dataFile),q(v.fileFormat),q(v.amplitudeUnit),json(g),json(sampling)},e))return false;}
     for(const auto& td:file.unassignedTimeDepth){if(!exec("INSERT INTO well_objects(well_id,source_id,kind,name,payload) VALUES(NULL,?,?,?,?)",{sourceId,"time_depth",q(td.relationName),json(timeDepthJson(td))},e))return false;}
-    for(const auto& h:file.horizons){long long hid;if(!insert("INSERT INTO horizons(source_id,name,volume_id,crs,unit,time_unit,time_type,time_reference) VALUES(?,?,?,?,?,?,?,?)",{sourceId,q(h.horizonName),h.parentVolumeId?QVariant(h.parentVolumeId):QVariant(),q(h.coordinateSystem),q(h.coordinateUnit),q(h.timeUnit),q(h.timeType),q(h.timeReference)},hid))return false;
+    for(const auto& h:file.horizons){
+        long long hid;
+        const int level=h.level==2?2:1;
+        if(!insert("INSERT INTO horizons(source_id,name,volume_id,crs,unit,time_unit,time_type,time_reference,level,parent_top,parent_bottom,source_index) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                   {sourceId,q(h.horizonName),h.parentVolumeId?QVariant(h.parentVolumeId):QVariant(),q(h.coordinateSystem),q(h.coordinateUnit),q(h.timeUnit),q(h.timeType),q(h.timeReference),level,q(h.parentTop),q(h.parentBottom),h.sourceIndex},hid))return false;
         const QString statement="INSERT INTO horizon_points(horizon_id,seq,inline_no,crossline_no,x,y,z)";
+        constexpr qsizetype kHorizonFlushBatch=16384;
         QVector<QVariantList> columns(7);int seq=0;
-        for(const auto& p:h.points){int c=0;columns[c++]<<hid;columns[c++]<<seq++;columns[c++]<<p.inlineNumber;columns[c++]<<p.crosslineNumber;columns[c++]<<number(p.x);columns[c++]<<number(p.y);columns[c++]<<number(p.zTime);}
+        for(const auto& p:h.points){
+            int c=0;columns[c++]<<hid;columns[c++]<<seq++;columns[c++]<<p.inlineNumber;columns[c++]<<p.crosslineNumber;columns[c++]<<number(p.x);columns[c++]<<number(p.y);columns[c++]<<number(p.zTime);
+            if(columns.front().size()>=kHorizonFlushBatch){
+                if(!insertRows(statement,columns))return false;
+                for(auto& col:columns)col.clear();
+            }
+        }
         if(!insertRows(statement,columns))return false;
     }
     for(const auto& m:file.maps){QJsonArray strata;for(auto& stratum:m.stratigraphicNames)strata.append(q(stratum));if(!exec("INSERT INTO maps(source_id,name,type,area,strata,image_path,source_file,source_location,crs,geo_status,geo_file,description) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",{sourceId,q(m.mapName),q(m.mapType),q(m.areaName),json(strata),q(m.imagePath),q(m.sourceFile),q(m.sourceLocation),q(m.coordinateSystem),m.georeferenceStatus,q(m.georeferenceFile),q(m.description)},e))return false;}
