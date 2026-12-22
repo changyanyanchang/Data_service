@@ -162,8 +162,17 @@ ParsedFile parseCoordinates(ParsedFile out,QTextStream& input,const ParseOptions
     finish(out,QStringLiteral("读取 %1 条井坐标记录").arg(out.wells.size()));return out;
 }
 ParsedFile parseHorizon(ParsedFile out,QTextStream& input,const ParseOptions& options,const CancelCheck& cancelled) {
-    out.kind="horizon";SeismicHorizon horizon;horizon.horizonName=s(QFileInfo(q(out.path)).completeBaseName());
+    out.kind="horizon";SeismicHorizon horizon;
+    const QFileInfo fi(q(out.path));
+    const QString baseName=fi.completeBaseName();
+    horizon.horizonName=s(baseName);
     horizon.sourceFile=out.path;horizon.coordinateSystem=options.coordinateSystem;horizon.coordinateUnit=options.coordinateUnit;
+    static const QRegularExpression secondaryRe(QStringLiteral(R"(^\(([^()\s-]+)-([^()\s-]+)\)(\d+)_charisma$)"),QRegularExpression::CaseInsensitiveOption);
+    if(const auto sm=secondaryRe.match(baseName);sm.hasMatch()){
+        horizon.level=2;horizon.parentTop=s(sm.captured(1).trimmed());horizon.parentBottom=s(sm.captured(2).trimmed());horizon.sourceIndex=sm.captured(3).toInt();
+    }else if(fi.absolutePath().contains(QStringLiteral("horizon_charisma"),Qt::CaseInsensitive)||baseName.endsWith(QStringLiteral("_charisma"),Qt::CaseInsensitive)){
+        horizon.level=2;
+    }
     const QString num="([+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[Ee][+-]?[0-9]+)?)";
     const QRegularExpression pattern("^\\s*INLINE\\s*:\\s*([+-]?[0-9]+)\\s+XLINE\\s*:\\s*([+-]?[0-9]+)\\s+"+num+"\\s+"+num+"\\s+"+num+"\\s*$",QRegularExpression::CaseInsensitiveOption);
     int row=0,badRows=0;

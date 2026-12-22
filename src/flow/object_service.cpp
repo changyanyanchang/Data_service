@@ -72,15 +72,32 @@ bool DataService::saveVolume(long long id,const SeismicVolume& v,std::string& e)
     QJsonObject sampling{{"sampleCount",a.sampleCount},{"firstTime",QJsonValue::fromVariant(number(a.firstTime))},{"sampleInterval",QJsonValue::fromVariant(number(a.sampleInterval))},{"timeUnit",q(a.timeUnit)},{"timeType",q(a.timeType)},{"timeReference",q(a.timeReference)}};
     auto& st=impl_->store;if(!st.begin(e))return false;bool ok=st.exec("UPDATE volumes SET name=?,amplitude_unit=?,geometry=?,sampling=? WHERE id=?",{q(v.volumeName),q(v.amplitudeUnit),json(geometry),json(sampling),id},e)&&st.exec("INSERT INTO changes(kind,entity_id,description) VALUES('volume',?,'修改地震体元信息')",{id},e)&&st.commit(e);if(!ok)st.rollback();return ok;
 }
+static bool hasHorizonHierarchyColumns(const ProjectStore& store,std::string& e){
+    QSqlQuery info;if(!store.exec("PRAGMA table_info(horizons)",{},e,&info))return false;
+    while(info.next())if(info.value(1).toString()=="level")return true;
+    return false;
+}
 bool DataService::readHorizon(long long id,long long offset,int limit,SeismicHorizon& h,std::string& e,bool inheritProjectCoordinates)const{
-    h={};if(offset<0||limit<1||limit>100000){e="层位分页范围无效";return false;}QSqlQuery r;if(!impl_->store.exec("SELECT h.name,h.volume_id,h.crs,h.unit,h.time_unit,h.time_type,h.time_reference,s.stored_path FROM horizons h LEFT JOIN sources s ON s.id=h.source_id WHERE h.id=?",{id},e,&r))return false;if(!r.next()){e="地震层位不存在";return false;}
+    h={};if(offset<0||limit<1||limit>100000){e="层位分页范围无效";return false;}
+    const bool withHierarchy=hasHorizonHierarchyColumns(impl_->store,e);if(!e.empty())return false;
+    const QString sql=withHierarchy
+        ? "SELECT h.name,h.volume_id,h.crs,h.unit,h.time_unit,h.time_type,h.time_reference,s.stored_path,h.level,h.parent_top,h.parent_bottom,h.source_index FROM horizons h LEFT JOIN sources s ON s.id=h.source_id WHERE h.id=?"
+        : "SELECT h.name,h.volume_id,h.crs,h.unit,h.time_unit,h.time_type,h.time_reference,s.stored_path FROM horizons h LEFT JOIN sources s ON s.id=h.source_id WHERE h.id=?";
+    QSqlQuery r;if(!impl_->store.exec(sql,{id},e,&r))return false;if(!r.next()){e="地震层位不存在";return false;}
     h.horizonName=s(r.value(0).toString());h.parentVolumeId=r.value(1).toInt();h.coordinateSystem=s(r.value(2).toString());h.coordinateUnit=s(r.value(3).toString());h.timeUnit=s(r.value(4).toString());h.timeType=s(r.value(5).toString());h.timeReference=s(r.value(6).toString());h.sourceFile=s(impl_->store.absolutePath(r.value(7).toString()));
+    if(withHierarchy){h.level=r.value(8).toInt()==2?2:1;h.parentTop=s(r.value(9).toString());h.parentBottom=s(r.value(10).toString());h.sourceIndex=r.value(11).toInt();}
+    else if(q(h.horizonName).endsWith(QStringLiteral("_charisma"),Qt::CaseInsensitive)){h.level=2;}
     if(!impl_->store.exec("SELECT inline_no,crossline_no,x,y,z FROM horizon_points WHERE horizon_id=? ORDER BY seq,id LIMIT ? OFFSET ?",{id,limit,offset},e,&r))return false;while(r.next())h.points.push_back({r.value(0).toInt(),r.value(1).toInt(),value(r.value(2)),value(r.value(3)),value(r.value(4))});return inheritProjectCoordinates?readPlanarCoordinates(*this,h.coordinateSystem,h.coordinateUnit,e):true;
 }
 bool DataService::saveHorizonInfo(long long id,const SeismicHorizon& h,std::string& e){
     if(h.horizonName.empty()){e="层位名称不能为空";return false;}SeismicHorizon old;if(!readHorizon(id,0,1,old,e))return false;
     if(h.parentVolumeId){SeismicVolume v;if(!readVolume(h.parentVolumeId,v,e))return false;for(auto pair:{std::pair{h.coordinateSystem,v.geometry.coordinateSystem},std::pair{h.coordinateUnit,v.geometry.coordinateUnit},std::pair{h.timeUnit,v.sampling.timeUnit},std::pair{h.timeType,v.sampling.timeType},std::pair{h.timeReference,v.sampling.timeReference}})if(!pair.first.empty()&&!pair.second.empty()&&pair.first!=pair.second){e="层位与所属体的坐标或时间约定不一致；请先完成明确转换";return false;}}
-    auto& st=impl_->store;if(!st.begin(e))return false;bool ok=st.exec("UPDATE horizons SET name=?,volume_id=?,crs=?,unit=?,time_unit=?,time_type=?,time_reference=? WHERE id=?",{q(h.horizonName),h.parentVolumeId?QVariant(h.parentVolumeId):QVariant(),q(h.coordinateSystem),q(h.coordinateUnit),q(h.timeUnit),q(h.timeType),q(h.timeReference),id},e)&&st.exec("INSERT INTO changes(kind,entity_id,description) VALUES('horizon',?,'修改地震层位约定与所属体')",{id},e)&&st.commit(e);if(!ok)st.rollback();return ok;
+    const bool withHierarchy=hasHorizonHierarchyColumns(impl_->store,e);if(!e.empty())return false;
+    auto& st=impl_->store;if(!st.begin(e))return false;
+    const bool updated=withHierarchy
+        ? st.exec("UPDATE horizons SET name=?,volume_id=?,crs=?,unit=?,time_unit=?,time_type=?,time_reference=?,level=?,parent_top=?,parent_bottom=?,source_index=? WHERE id=?",{q(h.horizonName),h.parentVolumeId?QVariant(h.parentVolumeId):QVariant(),q(h.coordinateSystem),q(h.coordinateUnit),q(h.timeUnit),q(h.timeType),q(h.timeReference),h.level==2?2:1,q(h.parentTop),q(h.parentBottom),h.sourceIndex,id},e)
+        : st.exec("UPDATE horizons SET name=?,volume_id=?,crs=?,unit=?,time_unit=?,time_type=?,time_reference=? WHERE id=?",{q(h.horizonName),h.parentVolumeId?QVariant(h.parentVolumeId):QVariant(),q(h.coordinateSystem),q(h.coordinateUnit),q(h.timeUnit),q(h.timeType),q(h.timeReference),id},e);
+    bool ok=updated&&st.exec("INSERT INTO changes(kind,entity_id,description) VALUES('horizon',?,'修改地震层位约定与所属体')",{id},e)&&st.commit(e);if(!ok)st.rollback();return ok;
 }
 bool DataService::readSampleTable(long long id,SampleTable& table,std::string& e)const{
     table={};QSqlQuery r;if(!impl_->store.exec("SELECT t.name,t.sheet,s.stored_path FROM sample_tables t LEFT JOIN sources s ON s.id=t.source_id WHERE t.id=?",{id},e,&r))return false;if(!r.next()){e="样品分析表不存在";return false;}table.tableName=s(r.value(0).toString());table.sourceSheet=s(r.value(1).toString());table.sourceFile=s(impl_->store.absolutePath(r.value(2).toString()));

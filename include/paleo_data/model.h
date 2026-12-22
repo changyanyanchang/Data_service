@@ -255,6 +255,10 @@ struct SeismicHorizon {
     std::string timeUnit; // Z 时间单位，如 ms、s；空表示未知
     std::string timeType; // OWT（单程）或 TWT（双程）；空表示未知
     std::string timeReference; // Z 时间零点或参考面；空表示未知
+    int level = 1; // 1 = 一级地震层位（如 T30..Tg），2 = 二级地震层位（如 horizon_charisma）
+    std::string parentTop; // 二级层位所属一级上界原始标识（如 "70"、"85"）；一级或未知为空
+    std::string parentBottom; // 二级层位所属一级下界原始标识（如 "72"、"tg"）；一级或未知为空
+    int sourceIndex = 0; // 二级层位来源尾号（仅来源展示与兜底，不代表地层 TWT 顺序）
     std::vector<SeismicHorizonPoint> points; // 层位点数组，每项对应 INLINE、XLINE、X、Y、Z 时间
     std::string sourceFile; // 原始层位文件相对路径，可指向工区共享文件
 };

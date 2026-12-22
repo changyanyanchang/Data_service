@@ -607,13 +607,23 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
     };
     if (isCancelled()) return false;
 
-    // 1. 读取工区全部地震层位；平均双程时只作排序兜底，层序由共同网格点上的深浅决定（见下方第 1b 步）
+    // 1. 仅读取一级地震层位构建主层段链；二级层位（如 horizon_charisma）不混入一级方案。
+    bool hasLevelCol = false;
+    {
+        QSqlQuery info;
+        if (!st.exec("PRAGMA table_info(horizons)", {}, error, &info)) return false;
+        while (info.next()) if (info.value(1).toString() == "level") hasLevelCol = true;
+    }
+    const QString horizonFilter = hasLevelCol
+        ? QStringLiteral("WHERE COALESCE(h.level, 1) = 1 ")
+        : QString();
     QSqlQuery qHor;
     if (!st.exec("SELECT h.id, h.name, h.time_unit, "
                  "AVG(CASE WHEN p.z IS NOT NULL THEN ABS(p.z) END), "
                  "COUNT(p.id), "
                  "MIN(p.inline_no), MAX(p.inline_no), MIN(p.crossline_no), MAX(p.crossline_no) "
                  "FROM horizons h LEFT JOIN horizon_points p ON p.horizon_id = h.id "
+                 + horizonFilter +
                  "GROUP BY h.id ORDER BY h.id",
                  {}, error, &qHor))
         return false;
@@ -621,7 +631,9 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
     std::map<std::string, HorizonGroup> byName;
     while (qHor.next()) {
         const long long hid = qHor.value(0).toLongLong();
-        const std::string hname = s(qHor.value(1).toString().trimmed());
+        const QString qName = qHor.value(1).toString().trimmed();
+        if (qName.endsWith(QStringLiteral("_charisma"), Qt::CaseInsensitive)) continue;
+        const std::string hname = s(qName);
         const std::string tunit = s(qHor.value(2).toString().trimmed());
         const double avgAbsZ = value(qHor.value(3));
         const long long cnt = qHor.value(4).toLongLong();

@@ -76,6 +76,36 @@ int main(int argc,char** argv){
     query.interpolationRadius=30;check(ds.readSectionHorizons(query,result,error)&&result.curves.empty(),"oversize cells do not create isolated interpolated islands at their centre");
     query.interpolationRadius=2;check(ds.readSectionHorizons(query,result,error)&&result.curves.empty(),"explicit small neighbourhood remains bounded");
     query.columns.clear();check(!ds.readSectionHorizons(query,result,error)&&result.curves.empty(),"invalid query clears old data");
+    // 二级层位（horizon_charisma）验证：默认排除、显式开启返回且不污染一级层段带。
+    ds.closeProject();
+    check(ds.openProject(root,error),error);
+    {
+      ParsedFile secParsed;secParsed.kind="test";secParsed.status="parsed";
+      SeismicHorizon sec;sec.horizonName="(70-72)1_charisma";sec.timeUnit="ms";sec.timeType="TWT";
+      sec.level=2;sec.parentTop="70";sec.parentBottom="72";sec.sourceIndex=1;
+      for(int i:{100,104})for(int x:{200,204})sec.points.push_back({i,x,500000.+x,4000000.+i,120.+(i-100)*2.5+(x-200)*5.});
+      secParsed.horizons.push_back(sec);
+      const auto secSrc=temp.filePath("(70-72)1_charisma");QFile sf(secSrc);check(sf.open(QIODevice::WriteOnly),"sec src");sf.write("charisma");sf.close();
+      long long secSrcId=0;
+      const auto secHash=QCryptographicHash::hash("charisma",QCryptographicHash::Sha256).toHex().toStdString();
+      check(ds.importPreparedFile(utf8(secSrc),utf8(secSrc),utf8(secSrc),secHash,secParsed,secSrcId,error),error);
+      std::vector<DataEntry> allH;check(ds.listData("horizons",0,allH,error)&&allH.size()==5,error);
+      SeismicHorizon loadedSec;check(ds.readHorizon(allH.back().id,0,1,loadedSec,error),error);
+      check(loadedSec.level==2&&loadedSec.parentTop=="70"&&loadedSec.parentBottom=="72"&&loadedSec.sourceIndex==1,"secondary metadata persisted");
+      SeismicStratigraphyBuildOptions bopt;bopt.schemeId="l1-only";bopt.materializeWellTracks=false;
+      SeismicStratigraphyBuildReport brep;
+      check(ds.buildSeismicStratigraphicFramework(bopt,brep,error),error);
+      check(brep.horizonCount==4,"buildSeismicStratigraphicFramework excludes secondary horizons");
+      SectionHorizonQuery sq;sq.volumeId=volumeId;sq.undeclaredTimeUnit="ms";sq.undeclaredTimeType="TWT";
+      sq.schemeId="default";sq.revision=oldRevision;sq.columns={{100,200,true}};
+      sq.includeSecondary=false;
+      check(ds.readSectionHorizons(sq,result,error),error);
+      check(std::none_of(result.curves.begin(),result.curves.end(),[](const auto& c){return c.level==2;}),"default overlay hides secondary");
+      sq.includeSecondary=true;
+      check(ds.readSectionHorizons(sq,result,error),error);
+      check(std::any_of(result.curves.begin(),result.curves.end(),[](const auto& c){return c.level==2&&c.name=="(70-72)1_charisma";}),"includeSecondary returns secondary curve");
+      check(result.bands.size()==1,"secondary does not invent extra L1 bands");
+    }
     std::cout<<"section horizon overlays: order, gaps, signed time, units, scheme revisions, cancellation and readonly metadata passed\n";
     return 0;
   }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
