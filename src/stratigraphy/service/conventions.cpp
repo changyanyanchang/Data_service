@@ -13,7 +13,13 @@ QString q(const std::string& s){return QString::fromUtf8(s);}
 struct Resolver {
     ConventionResolution out;
     QJsonArray entries;
-    explicit Resolver(const GeometryOptions& g){out.geometry=g;}
+    explicit Resolver(const GeometryOptions& g){out.geometry=g;
+        auto& o=out.geometry;
+        o.confirmedDepthUnit=unitToken(o.confirmedDepthUnit);o.confirmedWellTimeUnit=unitToken(o.confirmedWellTimeUnit);
+        o.confirmedHorizonTimeUnit=unitToken(o.confirmedHorizonTimeUnit);o.confirmedCoordinateUnit=unitToken(o.confirmedCoordinateUnit);
+        o.confirmedLogDepthType=axisToken(o.confirmedLogDepthType);o.confirmedDepthType=axisToken(o.confirmedDepthType);
+        o.confirmedWellTimeType=axisToken(o.confirmedWellTimeType);o.confirmedHorizonTimeType=axisToken(o.confirmedHorizonTimeType);
+    }
     void record(const std::string& field,const std::string& value,const std::string& source,bool inferred=false){
         entries.append(QJsonObject{{"field",q(field)},{"value",q(value)},{"source",q(source)},{"status",inferred?"provisional":"supported"}});
         if(inferred)out.reviewRequired=true;
@@ -103,7 +109,9 @@ ConventionResolution resolveWellConventions(const CorrelationWellInput& w,const 
     known(g.confirmedWellTimeUnit,w.timeDepth.timeUnit,r,"Well time unit","selected_time_depth");
     known(g.confirmedWellTimeType,w.timeDepth.timeType,r,"Well time type","selected_time_depth");
     requireField(g.confirmedWellTimeType,"时深时间类型");const auto scale=canonicalScale(g.confirmedWellTimeUnit);
-    std::vector<std::pair<double,double>> times;for(const auto& p:w.timeDepth.depthTimePairs)if(finite(p.depthValue)&&finite(p.timeValue))times.emplace_back(p.depthValue,p.timeValue);
+    const auto effectiveDepthType=axisToken(g.confirmedDepthType.empty()?w.timeDepth.depthInfo.depthType:g.confirmedDepthType);
+    const bool negateDepth=effectiveDepthType=="TVDSS"&&w.timeDepth.depthInfo.tvdssDirection=="up";
+    std::vector<std::pair<double,double>> times;for(const auto& p:w.timeDepth.depthTimePairs)if(finite(p.depthValue)&&finite(p.timeValue))times.emplace_back(negateDepth?-p.depthValue:p.depthValue,p.timeValue);
     std::sort(times.begin(),times.end());if(times.size()<2)throw std::invalid_argument("有效时深点不足，不能判断时间方向");
     int sign=0;for(size_t i=1;i<times.size();++i){if(times[i].first<=times[i-1].first||times[i].second==times[i-1].second)throw std::invalid_argument("时深样点存在重复深度或时间，不能自动选择方向");int s=times[i].second>times[i-1].second?1:-1;if(sign&&sign!=s)throw std::invalid_argument("时深关系非单调，不能通过取绝对值修复");sign=s;}
     g.wellTimeSign=double(sign);r.record("wellTimeSign",sign>0?"1":"-1","unique_monotonic_direction_in_MD");

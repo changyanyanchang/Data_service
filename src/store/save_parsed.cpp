@@ -12,7 +12,8 @@ QJsonObject timeDepthJson(const TimeDepthTable& td){
         {"time",QJsonValue::fromVariant(number(p.timeValue))},
         {"x",QJsonValue::fromVariant(number(p.x))},
         {"y",QJsonValue::fromVariant(number(p.y))},
-        {"z",QJsonValue::fromVariant(number(p.z))}});
+        {"z",QJsonValue::fromVariant(number(p.z))},
+        {"verticalDepth",QJsonValue::fromVariant(number(p.verticalDepth))}});
     return {{"depth",depthJson(td.depthInfo)},{"timeUnit",q(td.timeUnit)},
         {"timeType",q(td.timeType)},{"timeReference",q(td.timeReference)},{"timeSign",q(td.timeSign)},
         {"positionDepth",depthJson(td.positionDepthInfo)},
@@ -101,7 +102,7 @@ bool ProjectStore::saveParsed(long long sourceId,const ParsedFile& file,const Pa
                 if(!insertRows(statement,columns))return false;
             }
         }
-        for(const auto& trajectory:well.wellbore.trajectories){QJsonArray points;for(auto& p:trajectory.surveyPoints)points.append(QJsonObject{{"md",QJsonValue::fromVariant(number(p.measuredDepth))},{"inclination",QJsonValue::fromVariant(number(p.inclinationDegrees))},{"azimuth",QJsonValue::fromVariant(number(p.azimuthDegrees))}});if(!exec("INSERT INTO well_objects(well_id,source_id,kind,name,payload) VALUES(?,?,?,?,?)",{wid,sourceId,"trajectories",q(trajectory.surveyName),json(QJsonObject{{"azimuthReference",q(trajectory.azimuthReference)},{"points",points}})},e))return false;}
+        for(const auto& trajectory:well.wellbore.trajectories){QJsonArray points;for(auto& p:trajectory.surveyPoints)points.append(QJsonObject{{"md",QJsonValue::fromVariant(number(p.measuredDepth))},{"inclination",QJsonValue::fromVariant(number(p.inclinationDegrees))},{"azimuth",QJsonValue::fromVariant(number(p.azimuthDegrees))},{"verticalDepth",QJsonValue::fromVariant(number(p.verticalDepth))},{"eastOffset",QJsonValue::fromVariant(number(p.eastOffset))},{"northOffset",QJsonValue::fromVariant(number(p.northOffset))},{"projectedX",QJsonValue::fromVariant(number(p.projectedX))},{"projectedY",QJsonValue::fromVariant(number(p.projectedY))},{"elevation",QJsonValue::fromVariant(number(p.elevation))},{"horizontalBranch",q(p.horizontalBranch)}});if(!exec("INSERT INTO well_objects(well_id,source_id,kind,name,payload) VALUES(?,?,?,?,?)",{wid,sourceId,"trajectories",q(trajectory.surveyName),json(QJsonObject{{"azimuthReference",q(trajectory.azimuthReference)},{"points",points}})},e))return false;}
         for(const auto& td:well.timeDepthRelations){if(!exec("INSERT INTO well_objects(well_id,source_id,kind,name,payload) VALUES(?,?,?,?,?)",{wid,sourceId,"time_depth",q(td.relationName),json(timeDepthJson(td))},e))return false;}
         for(const auto& mt:well.wellbore.markerTracks){QJsonArray points;for(auto& p:mt.markers)points.append(QJsonObject{{"id",p.markerId},{"name",q(p.markerName)},{"depth",QJsonValue::fromVariant(number(p.depthValue))},{"tvd",QJsonValue::fromVariant(number(p.tvd))},{"tvdss",QJsonValue::fromVariant(number(p.tvdss))},{"row",p.sourceRow}});if(!exec("INSERT INTO well_objects(well_id,source_id,kind,name,payload) VALUES(?,?,?,?,?)",{wid,sourceId,"markers",q(mt.trackName),json(QJsonObject{{"depth",depthJson(mt.depthInfo)},{"points",points}})},e))return false;}
         for(const auto& ct:well.wellbore.corePhotoTracks){QJsonArray images;for(auto& p:ct.photos)images.append(QJsonObject{{"path",q(p.imagePath)},{"top",QJsonValue::fromVariant(number(p.topDepth))},{"bottom",QJsonValue::fromVariant(number(p.bottomDepth))},{"description",q(p.description)}});if(!exec("INSERT INTO well_objects(well_id,source_id,kind,name,payload) VALUES(?,?,?,?,?)",{wid,sourceId,"core_photos",q(ct.trackName),json(images)},e))return false;}

@@ -194,18 +194,19 @@ int markLinksDangling(InterpretationDocument& document,long long wellId,
 int restoreLinksWithRevivedEndpoints(InterpretationDocument& document,long long wellId){
     const auto well=std::find_if(document.wells.begin(),document.wells.end(),[&](const auto& w){return w.wellId==wellId;});
     if(well==document.wells.end())return 0;
-    std::set<std::string> alive;
-    for(const auto& b:well->boundaries)alive.insert(b.id);
-    for(const auto& c:well->cycles)alive.insert(c.id);
+    const auto alive=[&](const InterpretationLinkEndpoint& endpoint){
+        if(endpoint.type=="depth")return true;
+        const auto owner=std::find_if(document.wells.begin(),document.wells.end(),[&](const auto& w){return w.wellId==endpoint.wellId;});
+        if(owner==document.wells.end())return false;
+        if(endpoint.type=="cycles")
+            return std::any_of(owner->cycles.begin(),owner->cycles.end(),[&](const auto& c){return c.id==endpoint.objectId;});
+        return std::any_of(owner->boundaries.begin(),owner->boundaries.end(),[&](const auto& b){return b.id==endpoint.objectId;});
+    };
     int restored=0;
     for(auto& link:document.links){
         if(!link.dangling)continue;
-        const auto revived=[&](const InterpretationLinkEndpoint& endpoint){
-            return endpoint.wellId!=wellId||endpoint.type=="depth"||alive.count(endpoint.objectId)>0;
-        };
-        // A link only revives when neither endpoint still references a missing
-        // object in this well; cross-well deletion is handled on that well's pass.
-        if(revived(link.left)&&revived(link.right)){
+        // 任一对象端点（含另一口井的端点）仍指向缺失对象时保持悬空。
+        if(alive(link.left)&&alive(link.right)){
             link.dangling=false;link.status="review";++restored;
         }
     }

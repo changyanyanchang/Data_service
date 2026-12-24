@@ -82,7 +82,13 @@ QString errorValue(unsigned char c) {
 bool supplementXlsFormulaCells(const QString& path,ParsedFile& out,const CancelCheck& cancel,QString& error) {
  QFile input(path);if(!input.open(QIODevice::ReadOnly)){error=input.errorString();return false;}
  if(input.size()>Limit){error="XLS 超过缓存补读预算";return false;}
- const auto source=input.readAll();QByteArray workbook;
+ const auto source=input.readAll();
+ // FreeXL 可解析无 CFB 容器的旧 BIFF2-4 裸流；此时补读公式缓存不可用，保留已解析表格。
+ if(source.size()<512||source.left(8)!=QByteArray::fromHex("d0cf11e0a1b11ae1")) {
+  out.issues.push_back({"XLS_FORMULA_CACHE_UNAVAILABLE","非复合文档容器（如旧版 BIFF 裸流）：保留主解析器读取的表格，未补读公式缓存值。","","",0,false});
+  return true;
+ }
+ QByteArray workbook;
  if(!compoundStream(source,workbook,error))return false;
  QVector<quint32> starts;
  for(qsizetype at=0;at+4<=workbook.size();) {

@@ -273,15 +273,27 @@ void projectVdbRecords(const VdbDatasetDefinition& group, VdbDecodedFile& file,
             sample.sourceRange = std::to_string(sourceRow);
             sample.topDepth = source.number("Top_MD");
             sample.bottomDepth = source.number("Bottom_MD");
+            std::string depthField = "Top_MD";
+            if (group.typeCode == "VDB_2034" && !std::isfinite(sample.topDepth) && !std::isfinite(sample.bottomDepth)) {
+                const double sampleDepth = source.number("Sample_Depth");
+                if (std::isfinite(sampleDepth)) {
+                    sample.topDepth = sample.bottomDepth = sampleDepth;
+                    depthField = "Sample_Depth";
+                }
+            }
             const bool pointSample = !std::isfinite(sample.topDepth) && !std::isfinite(sample.bottomDepth)
                                      && std::isfinite(source.number("MD"));
-            if (pointSample) sample.topDepth = sample.bottomDepth = source.number("MD");
+            if (pointSample) {
+                sample.topDepth = sample.bottomDepth = source.number("MD");
+                depthField = "MD";
+            }
             if (std::isfinite(sample.topDepth) || std::isfinite(sample.bottomDepth)) {
                 well.defaultDepthInfo.depthType = "MD";
-                well.defaultDepthInfo.depthUnit = fieldUnit(group,pointSample ? "MD" : "Top_MD");
+                well.defaultDepthInfo.depthUnit = fieldUnit(group,depthField);
             }
             for (const auto& property : record.properties) {
-                if (!property.projectRow || property.wireCode == "Well_Name") continue;
+                if (property.wireCode == "Well_Name") continue;
+                if (!property.projectRow && !(group.typeCode == "VDB_2034" && property.wireCode == "Sample_Depth")) continue;
                 sample.measurements.push_back(measurement(property,source,group));
             }
         }

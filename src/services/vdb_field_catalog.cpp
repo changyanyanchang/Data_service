@@ -697,9 +697,9 @@ constexpr VdbStandardField kDepthHorizon3DStandard[] = {
     {4, "Longitude", "double", "°", 6, "必填", 0},
     {5, "Latitude", "double", "°", 6, "必填", 0},
     {6, "Z", "double", "ms", 2, "必填", 142},
-    {7, "Inline", "", "", -1, "", 0},
-    {8, "Crossline", "", "", -1, "", 0},
-    {9, "Survey_Name", "", "", -1, "", 0},
+    {7, "Inline", "string", "", -1, "", 0},
+    {8, "Crossline", "string", "", -1, "", 0},
+    {9, "Survey_Name", "string", "", -1, "", 0},
     {10, "X", "double", "", -1, "", 0},
     {11, "Y", "double", "", -1, "", 0},
 };

@@ -222,6 +222,7 @@ ParsedFile parseCsv(ParsedFile out,QTextStream& input,const ParseOptions& option
     QHash<QString,int> wellIndices;std::vector<std::map<QString,int>> trackIndices;
     SourceTable preview;preview.sheetName="原文预览（前33物理行）";previewRow(preview,header);
     bool identityConflict=false;int dataRows=0,invalidNumbers=0,invalidDepths=0,firstInvalidRow=0;
+    bool multiWellOverride=false;QString overrideDeclared;
     int stepChanges=0;
     const int tvdCol=field(header.cells,{"TVD"}),tvdssCol=field(header.cells,{"TVDSS"});
     const int topTvd=field(header.cells,{"顶TVD"}),bottomTvd=field(header.cells,{"底TVD"}),topTvdss=field(header.cells,{"顶TVDSS"}),bottomTvdss=field(header.cells,{"底TVDSS"});
@@ -234,7 +235,15 @@ ParsedFile parseCsv(ParsedFile out,QTextStream& input,const ParseOptions& option
         if(cancelledNow(cancelled,physicalRow))return fail(std::move(out),"解析已取消");
         if(row.cells.size()!=header.cells.size())return fail(std::move(out),QStringLiteral("第 %1 行列数 %2 与表头 %3 不符；未导入部分数据").arg(row.row).arg(row.cells.size()).arg(header.cells.size()));
         const QString originalName=col(row.cells,wellCol).trimmed();
-        QString name=overrideName.isEmpty()?q(canonicalWellName(s(originalName))):overrideName;
+        const QString canonicalOriginal=q(canonicalWellName(s(originalName)));
+        QString name=overrideName.isEmpty()?canonicalOriginal:overrideName;
+        if(!overrideName.isEmpty()&&!canonicalOriginal.isEmpty()){
+            if(overrideDeclared.isEmpty())overrideDeclared=canonicalOriginal;
+            else if(canonicalOriginal!=overrideDeclared){
+                if(!multiWellOverride)addIssue(out,"MULTIWELL_OVERRIDE_REJECTED",QStringLiteral("此文件包含多个井名（%1 / %2），不能把多井记录覆盖为一个井名；请逐井关联").arg(overrideDeclared,canonicalOriginal),row.row,true,originalName);
+                multiWellOverride=true;identityConflict=true;continue;
+            }
+        }
         if(name.isEmpty())name=fileWell;
         if(name.isEmpty()){identityConflict=true;addIssue(out,"WELL_NAME_UNKNOWN","数据行没有可识别井名",row.row,true,originalName);continue;}
         if(overrideName.isEmpty()&&!fileWell.isEmpty()&&name!=fileWell){

@@ -96,7 +96,7 @@ QString depthUnit(QString text) {
 // 有单位的区间/单点可以落值。无单位的区间仅保留候选，除非导入者明确给出单位。
 // 盒号 1-4、相机时间戳及 1-3810.0 这类“序号-深度”都不会被转换为顶底深。
 void photoDepth(CorePhoto& photo,DepthInfo& info,const QString& fileName,const ParseOptions& options,ParsedFile& out) {
-    QString label=normalized(QFileInfo(fileName).completeBaseName()); label.remove(wellNamePattern()); label=label.trimmed();
+    QString label=normalized(QFileInfo(fileName).completeBaseName()); label.remove(wellNamePattern()); label.remove(QRegularExpression(QStringLiteral("^[\\s_-]+"))); label=label.trimmed();
     thread_local const QString number=QStringLiteral("([0-9]+(?:\\.[0-9]+)?)");
     thread_local const QRegularExpression range(QStringLiteral("^\\s*")+number+QStringLiteral("\\s*(M|FT|米|英尺)?\\s*[-~～至]\\s*")+number+QStringLiteral("\\s*(M|FT|米|英尺)?(?![0-9.])"));
     thread_local const QRegularExpression point(QStringLiteral("^\\s*")+number+QStringLiteral("\\s*(M|FT|米|英尺)(?![A-Z])"));

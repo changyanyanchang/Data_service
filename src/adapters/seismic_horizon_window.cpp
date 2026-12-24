@@ -21,8 +21,8 @@ bool isFiniteVal(double v) { return std::isfinite(v); }
 
 struct HorizonSurfaceIndex {
     std::string name;double scale=1.;std::unique_ptr<GridSampler> grid;
-    int ilMin=std::numeric_limits<int>::min(),ilMax=std::numeric_limits<int>::max();
-    int xlMin=std::numeric_limits<int>::min(),xlMax=std::numeric_limits<int>::max();
+    int ilMin=std::numeric_limits<int>::max(),ilMax=std::numeric_limits<int>::min();
+    int xlMin=std::numeric_limits<int>::max(),xlMax=std::numeric_limits<int>::min();
     bool load(const DataService& ds,const ProjectStore& st,const SeismicVolume& volume,long long id,
               const SeismicHorizonWindowQuery& query,std::string& error){
         SeismicHorizon h;if(!ds.readHorizon(id,0,1,h,error))return false;
@@ -40,7 +40,17 @@ struct HorizonSurfaceIndex {
             error="地震层段读取需要明确的时间单位及 TWT 地震体约定";return false;
         }
         name=h.horizonName;scale=(unit=="s"?1000.:1.)*(type=="OWT"?2.:1.);
-        grid=std::make_unique<GridSampler>(st,id,64);return grid->prepare(error);
+        grid=std::make_unique<GridSampler>(st,id,64);
+        if(!grid->prepare(error))return false;
+        QSqlQuery extent;
+        if(!st.exec("SELECT MIN(inline_no),MAX(inline_no),MIN(crossline_no),MAX(crossline_no) "
+                    "FROM horizon_points WHERE horizon_id=?",{id},error,&extent))return false;
+        if(extent.next()&&!extent.value(0).isNull()&&!extent.value(1).isNull()&&
+           !extent.value(2).isNull()&&!extent.value(3).isNull()) {
+            ilMin=extent.value(0).toInt();ilMax=extent.value(1).toInt();
+            xlMin=extent.value(2).toInt();xlMax=extent.value(3).toInt();
+        }
+        return true;
     }
     double sampleAt(int il,int xl,std::string& error){return grid->sample(il,xl,error)*scale;}
 };
@@ -405,6 +415,7 @@ bool DataService::readSeismicHorizonWindow(const SeismicHorizonWindowQuery& quer
             return false;
         }
         for (const auto& [x, y] : query.xyPoints) {
+            if (!reader.covers(x, y)) {error="XY 路径点无效或超出地震测区覆盖范围";return false;}
             double ilD = 0.0, xlD = 0.0;
             if (!reader.mapXY(x, y, ilD, xlD)) continue;
             const int il = nearestLine(inlines, ilD);
@@ -414,16 +425,20 @@ bool DataService::readSeismicHorizonWindow(const SeismicHorizonWindowQuery& quer
         }
     } else if (query.domainKind == HorizonSpatialDomainKind::InlineSection) {
         const int il = query.fixedLineNumber;
-        const int xlLo = (query.crosslineMin <= query.crosslineMax && query.crosslineMax > 0) ? query.crosslineMin : crosslines.front();
-        const int xlHi = (query.crosslineMin <= query.crosslineMax && query.crosslineMax > 0) ? query.crosslineMax : crosslines.back();
+        const bool hasRange = query.crosslineMin != 0 || query.crosslineMax != 0;
+        if (hasRange && query.crosslineMin > query.crosslineMax) {error="Crossline 范围无效：crosslineMin 不能大于 crosslineMax";return false;}
+        const int xlLo = hasRange ? query.crosslineMin : crosslines.front();
+        const int xlHi = hasRange ? query.crosslineMax : crosslines.back();
         for (size_t j = 0; j < crosslines.size(); j += size_t(xlStride)) {
             if (crosslines[j] >= xlLo && crosslines[j] <= xlHi)
                 if(!appendTarget(il,crosslines[j]))return false;
         }
     } else if (query.domainKind == HorizonSpatialDomainKind::CrosslineSection) {
         const int xl = query.fixedLineNumber;
-        const int ilLo = (query.inlineMin <= query.inlineMax && query.inlineMax > 0) ? query.inlineMin : inlines.front();
-        const int ilHi = (query.inlineMin <= query.inlineMax && query.inlineMax > 0) ? query.inlineMax : inlines.back();
+        const bool hasRange = query.inlineMin != 0 || query.inlineMax != 0;
+        if (hasRange && query.inlineMin > query.inlineMax) {error="Inline 范围无效：inlineMin 不能大于 inlineMax";return false;}
+        const int ilLo = hasRange ? query.inlineMin : inlines.front();
+        const int ilHi = hasRange ? query.inlineMax : inlines.back();
         for (size_t i = 0; i < inlines.size(); i += size_t(ilStride)) {
             if (inlines[i] >= ilLo && inlines[i] <= ilHi)
                 if(!appendTarget(inlines[i],xl))return false;
@@ -435,11 +450,13 @@ bool DataService::readSeismicHorizonWindow(const SeismicHorizonWindowQuery& quer
         int xlLo = std::max(crosslines.front(), std::max(topSurf.xlMin, botSurf.xlMin));
         int xlHi = std::min(crosslines.back(), std::min(topSurf.xlMax, botSurf.xlMax));
         if (query.domainKind == HorizonSpatialDomainKind::InlineCrosslineBox) {
-            if (query.inlineMin <= query.inlineMax && query.inlineMax > 0) {
+            if (query.inlineMin != 0 || query.inlineMax != 0) {
+                if (query.inlineMin > query.inlineMax) {error="Inline 范围无效：inlineMin 不能大于 inlineMax";return false;}
                 ilLo = std::max(inlines.front(), query.inlineMin);
                 ilHi = std::min(inlines.back(), query.inlineMax);
             }
-            if (query.crosslineMin <= query.crosslineMax && query.crosslineMax > 0) {
+            if (query.crosslineMin != 0 || query.crosslineMax != 0) {
+                if (query.crosslineMin > query.crosslineMax) {error="Crossline 范围无效：crosslineMin 不能大于 crosslineMax";return false;}
                 xlLo = std::max(crosslines.front(), query.crosslineMin);
                 xlHi = std::min(crosslines.back(), query.crosslineMax);
             }

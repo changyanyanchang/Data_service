@@ -434,11 +434,24 @@ int mapCoordinates(ParsedFile& out,const ParseOptions& options,const CancelCheck
             if(ambiguous){issue(out,"coordinate_columns_ambiguous","井位表存在重复坐标或井名列，保留原表待核对",sheet,header.key(),true);break;}
             QSet<QString> seen;
             const auto rows=rowsOf(table);
+            const auto overrideName=options.wellNameOverride.empty()?QString():qs(canonicalWellName(options.wellNameOverride));
+            if(!overrideName.isEmpty()) {
+                QSet<QString> declaredInTable;
+                for(auto r=rows.upperBound(header.key());r!=rows.cend();++r) {
+                    const auto declared=qs(canonicalWellName(ss(r->value(name))));
+                    if(!declared.isEmpty())declaredInTable.insert(declared);
+                }
+                if(declaredInTable.size()>1) {
+                    issue(out,"MULTIWELL_OVERRIDE_REJECTED","井位表包含多个井号，不能把全部井位覆盖为一个井名；请逐井关联",sheet,header.key(),true);
+                    continue;
+                }
+            }
             for(auto r=rows.upperBound(header.key());r!=rows.cend();++r) {
                 if((r.key()%128)==0&&stopped(cancel))return -1;
-                const auto wellName=qs(canonicalWellName(ss(r->value(name))));
-                if(wellName.isEmpty())continue;
-                if(declaredWells)declaredWells->insert(wellName);
+                const auto declared=qs(canonicalWellName(ss(r->value(name))));
+                if(declared.isEmpty())continue;
+                if(declaredWells)declaredWells->insert(declared);
+                const auto wellName=overrideName.isEmpty()?declared:overrideName;
                 double vx=Missing,vy=Missing;
                 const bool duplicate=seen.contains(wellName);seen.insert(wellName);
                 if(duplicate||!numeric(r->value(x),vx)||!numeric(r->value(y),vy)) {
@@ -462,7 +475,7 @@ int mapCoordinates(ParsedFile& out,const ParseOptions& options,const CancelCheck
 }
 
 QString workbookWell(ParsedFile& out,const ParseOptions& options,const QSet<QString>& ignored,const QSet<QString>& coordinateWells) {
-    if(!options.wellNameOverride.empty()) return qs(options.wellNameOverride).trimmed().toUpper();
+    const QString overrideName=options.wellNameOverride.empty()?QString():qs(canonicalWellName(options.wellNameOverride));
     const auto fromPath=pathWell(qs(options.sourceContextPath.empty()?out.path:options.sourceContextPath));QSet<QString> declared;
     for(const auto& table:out.sourceTables) {
         if(ignored.contains(qs(table.sheetName)))continue;
@@ -487,6 +500,13 @@ QString workbookWell(ParsedFile& out,const ParseOptions& options,const QSet<QStr
     // declared row name (even invalid XY), so a multi-well table never becomes
     // a single-well fallback just because only one location parsed successfully.
     if(coordinateWells.size()==1)declared.unite(coordinateWells);
+    if(!overrideName.isEmpty()) {
+        if(declared.size()>1) {
+            issue(out,"MULTIWELL_OVERRIDE_REJECTED","工作簿包含多个井号，不能把所有工作表覆盖为一个井名；请逐井关联",{},0,true);
+            return QString();
+        }
+        return overrideName;
+    }
     if(!fromPath.isEmpty()) {
         for(const auto& name:declared) if(name!=fromPath) issue(out,"well_conflict","工作簿井号与文件或目录井号不一致；请核对原资料后指定井名重新导入",{},0,true,name+" / "+fromPath);
         return fromPath;

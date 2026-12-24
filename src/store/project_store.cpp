@@ -4,6 +4,7 @@
 #include "model_change_journal.h"
 #include <QDir>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QSqlError>
 #include <QJsonDocument>
 #include <QtEndian>
@@ -78,6 +79,25 @@ static bool ensureFileGraphSchema(ProjectStore& st,std::string& error){
     for(const auto& sql:statements)if(!st.exec(sql,{},error)){st.rollback();return false;}
     if(!st.commit(error)){st.rollback();return false;}return true;
 }
+static bool backfillHorizonHierarchy(ProjectStore& st,std::string& error){
+    QSqlQuery rows;
+    if(!st.exec("SELECT h.id,h.name,coalesce(s.stored_path,'') FROM horizons h LEFT JOIN sources s ON s.id=h.source_id WHERE h.level<>2",{},error,&rows))return false;
+    std::vector<std::pair<long long,std::pair<QString,QString>>> todo;
+    while(rows.next())todo.push_back({rows.value(0).toLongLong(),{rows.value(1).toString(),rows.value(2).toString()}});
+    rows.finish();
+    static const QRegularExpression secondaryRe(QStringLiteral(R"(^\(([^()\s-]+)-([^()\s-]+)\)(\d+)_charisma$)"),QRegularExpression::CaseInsensitiveOption);
+    for(const auto& item:todo){
+        const auto& name=item.second.first;const auto& path=item.second.second;
+        QString top,bottom;int index=0;
+        if(const auto sm=secondaryRe.match(name);sm.hasMatch()){
+            top=sm.captured(1).trimmed();bottom=sm.captured(2).trimmed();index=sm.captured(3).toInt();
+        }else if(!name.endsWith(QStringLiteral("_charisma"),Qt::CaseInsensitive)&&!path.contains(QStringLiteral("horizon_charisma"),Qt::CaseInsensitive)){
+            continue;
+        }
+        if(!st.exec("UPDATE horizons SET level=2,parent_top=?,parent_bottom=?,source_index=? WHERE id=?",{top,bottom,index,item.first},error))return false;
+    }
+    return true;
+}
 static bool ensureHorizonHierarchySchema(ProjectStore& st,std::string& error){
     QSqlQuery existing;
     if(!st.exec("SELECT value FROM ds_meta WHERE key='horizon_hierarchy_schema'",{},error,&existing))return false;
@@ -98,6 +118,7 @@ static bool ensureHorizonHierarchySchema(ProjectStore& st,std::string& error){
        (!hasTop&&!st.exec("ALTER TABLE horizons ADD COLUMN parent_top TEXT DEFAULT ''",{},error))||
        (!hasBot&&!st.exec("ALTER TABLE horizons ADD COLUMN parent_bottom TEXT DEFAULT ''",{},error))||
        (!hasIdx&&!st.exec("ALTER TABLE horizons ADD COLUMN source_index INTEGER NOT NULL DEFAULT 0",{},error))||
+       !backfillHorizonHierarchy(st,error)||
        !st.exec("INSERT OR REPLACE INTO ds_meta(key,value) VALUES('horizon_hierarchy_schema','1')",{},error)||
        !st.commit(error)){st.rollback();return false;}
     return true;
@@ -126,23 +147,23 @@ bool ProjectStore::open(const QString& directory,bool create,const QString& proj
     if(!db.open()){error=s(db.lastError().text());close();return false;}
     if(!create&&!readOnly){QSqlQuery version;if(!exec("SELECT value FROM ds_meta WHERE key='model_change_schema'",{},error,&version)){close();return false;}if(version.next()&&version.value(0).toString()!="1"){error="UnsupportedModelChangeVersion: writes refused";close();return false;}}
     if(!exec("PRAGMA foreign_keys=ON",{},error)||!exec("PRAGMA busy_timeout=5000",{},error)||(!readOnly&&(!exec("PRAGMA journal_mode=WAL",{},error)||!exec("PRAGMA synchronous=FULL",{},error)))){close();return false;}
-    if(!create){QSqlQuery r;if(!exec("SELECT value FROM ds_meta WHERE key='schema_version'",{},error,&r)||!r.next()||r.value(0).toInt()!=1){error="工区格式不受支持";close();return false;}if(!exec("SELECT value FROM ds_meta WHERE key='project_name'",{},error,&r))return false;if(r.next())name=r.value(0).toString();
+    if(!create){QSqlQuery r;if(!exec("SELECT value FROM ds_meta WHERE key='schema_version'",{},error,&r)||!r.next()||r.value(0).toInt()!=1){error="工区格式不受支持";close();return false;}if(!exec("SELECT value FROM ds_meta WHERE key='project_name'",{},error,&r)){close();return false;}if(r.next())name=r.value(0).toString();
         if(readOnly)return true;
         r.finish();
         // Existing triggers must see managed SDK schema/metadata maintenance.
-        QSqlQuery journalVersion;if(!exec("SELECT value FROM ds_meta WHERE key='model_change_schema'",{},error,&journalVersion))return false;
+        QSqlQuery journalVersion;if(!exec("SELECT value FROM ds_meta WHERE key='model_change_schema'",{},error,&journalVersion)){close();return false;}
         const bool hasJournal=journalVersion.next();journalVersion.finish();
         if(hasJournal&&!ensureModelChangeJournal(*this,error)){close();return false;}
         // Additive upgrade: keep existing rows/IDs and handwritten edits intact.
         r.finish();bool hasSheet=false;
-        if(!exec("PRAGMA table_info(log_sets)",{},error,&r))return false;
+        if(!exec("PRAGMA table_info(log_sets)",{},error,&r)){close();return false;}
         while(r.next())if(r.value(1).toString()=="sheet")hasSheet=true;r.finish();
         if(!hasSheet){
-            if(!begin(error))return false;
+            if(!begin(error)){close();return false;}
             // Another connection might have upgraded while this connection waited for the lock.
-            if(!exec("PRAGMA table_info(log_sets)",{},error,&r)){rollback();return false;}
+            if(!exec("PRAGMA table_info(log_sets)",{},error,&r)){rollback();close();return false;}
             while(r.next())if(r.value(1).toString()=="sheet")hasSheet=true;r.finish();
-            if((!hasSheet&&!exec("ALTER TABLE log_sets ADD COLUMN sheet TEXT DEFAULT ''",{},error))||!commit(error)){rollback();return false;}
+            if((!hasSheet&&!exec("ALTER TABLE log_sets ADD COLUMN sheet TEXT DEFAULT ''",{},error))||!commit(error)){rollback();close();return false;}
         }
         if(!ensureImportPerformanceSchema(*this,error)||!ensureFileGraphSchema(*this,error)||!ensureCoordinateSystemSchema(*this,error)||!ensureHorizonHierarchySchema(*this,error)||!interpretation::ensureSchema(*this,error)||!ensureObjectRevisionSchema(*this,error)||(!journalReady&&!ensureModelChangeJournal(*this,error))){close();return false;}return true;
     }
@@ -173,8 +194,8 @@ CREATE TABLE source_tables(id INTEGER PRIMARY KEY AUTOINCREMENT,source_id INTEGE
 CREATE TABLE source_cells(table_id INTEGER REFERENCES source_tables(id) ON DELETE CASCADE,row_num INTEGER,col_num INTEGER,text TEXT,PRIMARY KEY(table_id,row_num,col_num));
 CREATE TABLE changes(id INTEGER PRIMARY KEY AUTOINCREMENT,kind TEXT,entity_id INTEGER,description TEXT,created TEXT DEFAULT CURRENT_TIMESTAMP);
 )SQL");
-    if(!begin(error))return false;for(auto statement:schema.split(';',Qt::SkipEmptyParts)){statement=statement.trimmed();if(statement.isEmpty())continue;if(!exec(statement,{},error)){rollback();return false;}}
-    if(!exec("INSERT INTO ds_meta VALUES('schema_version','1'),('project_name',?)",{projectName},error)||!commit(error)){rollback();return false;}name=projectName;dir.mkpath("sources");dir.mkpath("images");dir.mkpath("exports");if(!ensureImportPerformanceSchema(*this,error)||!ensureFileGraphSchema(*this,error)||!ensureCoordinateSystemSchema(*this,error)||!ensureHorizonHierarchySchema(*this,error)||!interpretation::ensureSchema(*this,error)||!ensureObjectRevisionSchema(*this,error)||!ensureModelChangeJournal(*this,error)){close();return false;}return true;
+    if(!begin(error)){close();return false;}for(auto statement:schema.split(';',Qt::SkipEmptyParts)){statement=statement.trimmed();if(statement.isEmpty())continue;if(!exec(statement,{},error)){rollback();close();return false;}}
+    if(!exec("INSERT INTO ds_meta VALUES('schema_version','1'),('project_name',?)",{projectName},error)||!commit(error)){rollback();close();return false;}name=projectName;dir.mkpath("sources");dir.mkpath("images");dir.mkpath("exports");if(!ensureImportPerformanceSchema(*this,error)||!ensureFileGraphSchema(*this,error)||!ensureCoordinateSystemSchema(*this,error)||!ensureHorizonHierarchySchema(*this,error)||!interpretation::ensureSchema(*this,error)||!ensureObjectRevisionSchema(*this,error)||!ensureModelChangeJournal(*this,error)){close();return false;}return true;
 }
 bool ProjectStore::ensureWell(const WellInfo& w,long long& id,std::string& e){
     if(w.wellName.empty()){e="井名为空，不能保存";return false;}QSqlQuery r;

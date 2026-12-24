@@ -144,6 +144,7 @@ bool DataService::confirmTimeDepthAlignment(const std::vector<long long>& ids,
     if(!listData("time_depth",0,relations,error))return false;
     std::map<long long,long long> selectedByWell;
     std::map<long long,long long> sourceByWell;
+    std::set<long long> ambiguousWells;
     for(const auto& relation:relations){
         if(!sources.count(relation.sourceId)||relation.wellId<=0)continue;
         const auto sourceIt=sourceByWell.find(relation.wellId);
@@ -151,12 +152,14 @@ bool DataService::confirmTimeDepthAlignment(const std::vector<long long>& ids,
             error="同一井在多个所选来源中各有时深关系，请先为每井明确一份关系";return false;
         }
         sourceByWell[relation.wellId]=relation.sourceId;
+        if(ambiguousWells.count(relation.wellId))continue;
         const auto found=selectedByWell.find(relation.wellId);
         if(found==selectedByWell.end())selectedByWell[relation.wellId]=relation.id;
         else if(found->second!=relation.id) {
             // 同一来源也有多份关系时，来源级确认并未替用户选定一份；不擅自覆盖
             // 该井已有的显式优选，也不把任意一条写成新的优选。
             selectedByWell.erase(found);
+            ambiguousWells.insert(relation.wellId);
         }
     }
     std::vector<CorrelationTimeDepthPreference> preferences;

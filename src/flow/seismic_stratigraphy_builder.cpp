@@ -344,7 +344,7 @@ bool extractWellTdCurve(const DataService& ds, const ProjectStore& st, long long
     }
     out.normalization.timeDepthId = bestTableId;
     out.normalization.points = bestValidCount;
-    if (bestValidCount < 2) return false;
+    if (bestValidCount < 2) { out.normalization.kept = bestValidCount; return false; }
     out.depthInfo=bestTable.depthInfo;out.depthInfo.depthUnit="m";out.timeReference=bestTable.timeReference;
 
     const double depthScale = (bestTable.depthInfo.depthUnit == "ft" || bestTable.depthInfo.depthUnit == "FT") ? 0.3048 : 1.0;
@@ -371,7 +371,7 @@ bool extractWellTdCurve(const DataService& ds, const ProjectStore& st, long long
         if (isFinite(np.md) && isFinite(np.twtMs) && np.md >= 0.0 && (strictSemantics || np.twtMs >= 0.0))
             rawPts.push_back(np);
     }
-    if (rawPts.size() < 2) return false;
+    if (rawPts.size() < 2) { out.normalization.kept = rawPts.size(); return false; }
 
     std::stable_sort(rawPts.begin(), rawPts.end(),
                      [](const NormalizedTdPoint& a, const NormalizedTdPoint& b) { return a.md < b.md; });
@@ -380,18 +380,24 @@ bool extractWellTdCurve(const DataService& ds, const ProjectStore& st, long long
     // 深度的时间之前，不能把这样的结果交给按时间二分的插值。
     std::vector<NormalizedTdPoint> averaged;
     std::vector<bool> mergedGroup;
+    std::vector<double> mergedSum;
+    std::vector<int> mergedCount;
     averaged.reserve(rawPts.size());
     mergedGroup.reserve(rawPts.size());
     for (const auto& pt : rawPts) {
         if (!averaged.empty() && std::abs(pt.md - averaged.back().md) <= 1e-4) {
             auto& prev = averaged.back();
-            prev.twtMs = 0.5 * (prev.twtMs + pt.twtMs);
+            mergedSum.back() += pt.twtMs;
+            ++mergedCount.back();
+            prev.twtMs = mergedSum.back() / static_cast<double>(mergedCount.back());
             mergedGroup.back() = true;
             if (!isFinite(prev.x) && isFinite(pt.x)) { prev.x = pt.x; prev.y = pt.y; }
             continue;
         }
         averaged.push_back(pt);
         mergedGroup.push_back(false);
+        mergedSum.push_back(pt.twtMs);
+        mergedCount.push_back(1);
     }
     for (std::size_t i = 0; i < averaged.size(); ++i) {
         const auto& pt = averaged[i];
@@ -506,13 +512,18 @@ bool orderHorizonsByColocatedDepth(ProjectStore& st, std::vector<HorizonGroup>& 
     }
 
     const std::size_t n = horizons.size();
+    constexpr std::size_t kMaxOrderHorizons = 1024;
+    if (n > kMaxOrderHorizons) {
+        error = "参与层序排序的一级地震层位超过数量预算（最多 " + std::to_string(kMaxOrderHorizons) + " 个）";
+        return false;
+    }
     struct PairStat { std::size_t common = 0, above = 0, below = 0; };
-    std::vector<PairStat> pairs(n * n);
+    std::map<std::size_t, PairStat> pairs;
     for (std::size_t i = 0; i < n; ++i) {
         for (std::size_t j = i + 1; j < n; ++j) {
             const auto& a = horizons[i].gridSamples;
             const auto& b = horizons[j].gridSamples;
-            PairStat& stat = pairs[i * n + j];
+            PairStat stat;
             std::size_t ia = 0, ib = 0;
             while (ia < a.size() && ib < b.size()) {
                 if (a[ia].inlineNo != b[ib].inlineNo ? a[ia].inlineNo < b[ib].inlineNo : a[ia].crosslineNo < b[ib].crosslineNo) { ++ia; continue; }
@@ -521,15 +532,24 @@ bool orderHorizonsByColocatedDepth(ProjectStore& st, std::vector<HorizonGroup>& 
                 if (a[ia].timeMs < b[ib].timeMs) ++stat.above; else if (a[ia].timeMs > b[ib].timeMs) ++stat.below;
                 ++ia; ++ib;
             }
+            if (stat.common) pairs.emplace(i * n + j, stat);
         }
     }
+    const PairStat emptyStat;
+    const auto statAt = [&](std::size_t i, std::size_t j) -> const PairStat& {
+        const auto it = pairs.find(i * n + j);
+        return it == pairs.end() ? emptyStat : it->second;
+    };
 
     // 告警按原始下标配对，须在重排之前生成。
     for (std::size_t i = 0; i < n; ++i) {
         for (std::size_t j = i + 1; j < n; ++j) {
-            const PairStat& stat = pairs[i * n + j];
+            const PairStat& stat = statAt(i, j);
             if (stat.common == 0) {
                 warnings.push_back("层位 " + horizons[i].name + " 与 " + horizons[j].name + " 没有共同网格点，先后按平均时间确定");
+            } else if (sampled && stat.common < 8) {
+                warnings.push_back("层位 " + horizons[i].name + " 与 " + horizons[j].name + " 在抽样后仅 " +
+                                   std::to_string(stat.common) + " 个共同网格点（不足 8 个），先后按平均时间确定");
             } else if (stat.above == stat.below) {
                 warnings.push_back("层位 " + horizons[i].name + " 与 " + horizons[j].name + " 在共同网格点上深浅关系持平，先后按平均时间确定");
             } else {
@@ -548,7 +568,7 @@ bool orderHorizonsByColocatedDepth(ProjectStore& st, std::vector<HorizonGroup>& 
     std::vector<std::size_t> indegree(n, 0);
     for (std::size_t i = 0; i < n; ++i) {
         for (std::size_t j = i + 1; j < n; ++j) {
-            const PairStat& stat = pairs[i * n + j];
+            const PairStat& stat = statAt(i, j);
             if (stat.common == 0 || stat.above == stat.below) continue;
             // 抽样只为大测网控制成本。样本很少时一票反向就会造出错误拓扑边；
             // 共同格点不足则退回平均时间就位，并在上方保留可核对的警告。
@@ -743,6 +763,8 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
             }
             if (curve.normalization.repeatedTime) {
                 report.warnings.push_back("井 " + w.value.wellName + " 的时深表存在时间持平点，无法建立严格可逆的时深关系，未参与地震层位换算");
+            } else if (curve.normalization.points < 2) {
+                report.warnings.push_back("井 " + w.value.wellName + " 的时深表有效采样点不足两个，未参与地震层位换算");
             } else if (curve.normalization.dropped() > 0) {
                 report.warnings.push_back("井 " + w.value.wellName + " 的时深表 " +
                     std::to_string(curve.normalization.points) + " 点中 " +
@@ -916,7 +938,7 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
         // Published revisions and user edits retain their object IDs. Never
         // identify generated ownership from a display name or legacy sheet.
         const QString generator = QStringLiteral("paleo.seismic_stratigraphy");
-        struct GeneratedTrack { long long id = 0; QString name; QJsonObject sheet; long long count = -1, revision = -1; };
+        struct GeneratedTrack { long long id = 0; QString name; QJsonObject sheet; long long count = -1, revision = -1, foreignRows = -1; };
         std::map<long long, std::vector<GeneratedTrack>> previous;   // wellId → 本方案此前物化的生成道
         std::map<long long, std::vector<long long>> previousMarkers; // wellId → 本方案此前物化的标志层对象
         if (options.refreshMaterializedTracks) {
@@ -925,7 +947,12 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
                 "json_extract(CASE WHEN json_valid(t.sheet) THEN t.sheet ELSE '{}' END,'$.schemeId')=?");
             QSqlQuery qPrevious;
             if (!st.exec("SELECT t.well_id, t.id, t.name, t.sheet, (SELECT COUNT(*) FROM intervals i WHERE i.track_id=t.id), "
-                         "(SELECT r.revision FROM object_revisions r WHERE r.kind='intervals' AND r.object_id=t.id) "
+                         "(SELECT r.revision FROM object_revisions r WHERE r.kind='intervals' AND r.object_id=t.id), "
+                         "(SELECT COUNT(*) FROM intervals i WHERE i.track_id=t.id AND ("
+                         "COALESCE(i.original_id,-1)<>COALESCE(i.ordinal,-1)+1 OR "
+                         "COALESCE(i.source_row,-1)<>COALESCE(i.ordinal,-1)+1 OR "
+                         "COALESCE(i.properties,'') NOT LIKE '%\"schemeId\"%' OR "
+                         "COALESCE(i.properties,'') NOT LIKE '%\"intervalId\"%')) "
                          "FROM tracks t WHERE t.source_id IS NULL AND t.sheet IS NOT NULL AND " + ownSheet,
                          {generator, q(committed.id)}, error, &qPrevious))
                 return false;
@@ -936,6 +963,7 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
                 g.sheet = object(qPrevious.value(3).toString());
                 g.count = qPrevious.value(4).toLongLong();
                 g.revision = qPrevious.value(5).isNull() ? -1 : qPrevious.value(5).toLongLong();
+                g.foreignRows = qPrevious.value(6).toLongLong();
                 previous[qPrevious.value(0).toLongLong()].push_back(std::move(g));
             }
             qPrevious.finish();
@@ -956,7 +984,8 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
             const QJsonValue count = g.sheet.value("intervalCount");
             if (materialized.isDouble() && count.isDouble())
                 return g.revision == materialized.toInt() && g.count == count.toInt();
-            return g.revision == 1 + g.count;
+            // 旧版未打标道：仅插入新行时 revision==1+count 仍成立，故同时核对行是否仍为生成形态。
+            return g.revision == 1 + g.count && g.foreignRows == 0;
         };
         struct GeneratedRow { std::string name; double top, bottom; std::vector<Measurement> props; };
 
@@ -1060,7 +1089,7 @@ bool DataService::buildSeismicStratigraphicFramework(const SeismicStratigraphyBu
                         QJsonObject stamped = generated;
                         stamped["materializedRevision"] = static_cast<int>(materialized + 1);
                         stamped["intervalCount"] = static_cast<int>(rows.size());
-                        if (!st.exec("UPDATE tracks SET sheet=? WHERE id=?", {json(stamped), trackId}, error)) return false;
+                        if (!st.exec("UPDATE tracks SET sheet=?,depth_json=? WHERE id=?", {json(stamped), depthText, trackId}, error)) return false;
                         ++report.refreshedTrackCount;
                     }
                 }
@@ -1290,7 +1319,9 @@ bool DataService::queryWellLogsByStratigraphy(const WellIntervalLogQuery& query,
             if(!matchedIv) {error="指定父层编号不属于该方案修订";return false;}
             const auto parentName=q(fw::displayName(scheme,matchedIv->id));
             const auto label=q(sel.unitName);
-            const auto suffix=label.right(3).toUpper();
+            auto suffixLabel=label;
+            suffixLabel.replace(QChar(0x2013),'-');suffixLabel.replace(QChar(0x2014),'-');
+            const auto suffix=suffixLabel.right(3).toUpper();
             if (suffix.size()==3 && (suffix.front()=='/' || suffix.front()=='-') && suffix[1]=='S' &&
                 suffix[2]>='1' && suffix[2]<='4' && label!=parentName &&
                 label!=QString(parentName).replace(QChar(0x2013),'-') && sel.unitName!=matchedIv->id.value) {

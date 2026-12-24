@@ -173,6 +173,7 @@ struct Reader::Impl {
         if (units != facts.coordinateUnitsCode) unitsConsistent = false;
         if (!coordinatesPresent) return;
         double x, y; coordinates(h,x,y);
+        if (!std::isfinite(x) || !std::isfinite(y)) return;
         const auto [il,xl] = key(h);
         coordinateIndex.coordinateSamples.push_back({ordinal,il,xl,x,y});
     }
@@ -269,7 +270,8 @@ bool Reader::open(const std::string& path, std::string& error, const Cancel& can
     const Header& first=seeds.begin()->second;
     p.delayMs=p.delay(first); facts.firstTime=p.delayMs; facts.sampleInterval=p.intervalUs/1000.0;
     facts.coordinateUnitsCode=u16(first,88); facts.coordinateScalar=i16(first,70);
-    const int measurement=p.file->metadata.endianness==SEGY_LSB?qFromLittleEndian<quint16>(binary.data()+54):qFromBigEndian<quint16>(binary.data()+54);
+    // segy_binheader returns the binary header byte-swapped to MSB for LSB files.
+    const int measurement=qFromBigEndian<quint16>(binary.data()+54);
     if(facts.coordinateUnitsCode==1)facts.coordinateLengthUnit=measurement==1?"m":measurement==2?"ft":"";
     bool anyStandardIl=false,anyStandardXl=false,anyCdpXY=false,anySourceXY=false;
     for (const auto& [ordinal,h]:seeds) {

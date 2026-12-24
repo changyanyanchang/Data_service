@@ -45,6 +45,13 @@ bool validateOwnership(const ProjectStore& store,const std::vector<CorrelationTi
         if(!row.next()||row.value(0).toLongLong()!=value.wellId){error="时深优选编号不存在或不属于指定井：井 "+std::to_string(value.wellId)+"，时深 "+std::to_string(value.timeDepthId);return false;}}
     return true;
 }
+bool pruneStale(const ProjectStore& store,std::vector<CorrelationTimeDepthPreference>& values,std::string& error){
+    std::vector<CorrelationTimeDepthPreference> kept;kept.reserve(values.size());
+    for(const auto& value:values){QSqlQuery row;if(!store.exec("SELECT o.well_id FROM well_objects o JOIN wells w ON w.id=o.well_id WHERE o.id=? AND o.kind='time_depth'",{value.timeDepthId},error,&row))return false;
+        if(!row.next()||row.value(0).toLongLong()!=value.wellId)continue;
+        kept.push_back(value);}
+    values=std::move(kept);return true;
+}
 bool readStored(ProjectStore& store,std::vector<CorrelationTimeDepthPreference>& result,std::string& error){
     QSqlQuery row;if(!store.exec("SELECT value FROM ds_meta WHERE key=?",{preferenceKey},error,&row))return false;
     if(!row.next()){result.clear();return true;}
@@ -76,6 +83,8 @@ bool mergeCorrelationTimeDepthPreferences(ProjectStore& store,
     if(normalizedChanges.empty())return true;
     std::vector<CorrelationTimeDepthPreference> merged;
     if(!readStored(store,merged,error))return false;
+    if(!validateOwnership(store,normalizedChanges,error))return false;
+    if(!pruneStale(store,merged,error))return false;
     for(const auto& choice:normalizedChanges){
         bool replaced=false;
         for(auto& existing:merged)if(existing.wellId==choice.wellId){existing=choice;replaced=true;break;}

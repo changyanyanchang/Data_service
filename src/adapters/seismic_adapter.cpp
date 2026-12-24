@@ -284,7 +284,10 @@ bool DataService::readSeismicFileLine(const std::string& path,const std::string&
                 for(float value:trace.amplitudes)any|=std::isfinite(value);}
             output.x.push_back(x);output.y.push_back(y);output.traceIndexes.push_back(ordinal);output.inlineNumbers.push_back(il);output.crosslineNumbers.push_back(xl);
             output.pathX.push_back(x);output.pathY.push_back(y);
-            output.distances.push_back(column?output.distances.back()+std::hypot(x-output.x[size_t(column)-1],y-output.y[size_t(column)-1]):0.0);
+            const double prevX=column?output.x[size_t(column)-1]:0.0,prevY=column?output.y[size_t(column)-1]:0.0;
+            const double step=(column&&std::isfinite(x)&&std::isfinite(y)&&std::isfinite(prevX)&&std::isfinite(prevY))
+                ?std::hypot(x-prevX,y-prevY):0.0;
+            output.distances.push_back(column?output.distances.back()+step:0.0);
         }
         output.vertexColumns={0,output.columns-1};
         if(!any)return reject(error,"测线没有有限振幅");if(stopped(cancel,error))return false;result=std::move(output);return true;
