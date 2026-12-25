@@ -202,8 +202,28 @@ static void cancellation() {
     transport.setCancelCheck({});
     f.verify();
 }
+static void directDeliveryV28() {
+    Fixture f;
+    auto t=TransportFixture::create(f.settings(),f.port());
+    f.login();t->authenticate();
+    const QJsonArray related{QJsonObject{{"softwareId","sw-1"},{"softwareName","GeoScope"},{"software","GeoScope"},{"versionEx","5.1.0"}}};
+    const QJsonObject dept{{"id","1"},{"parentId","0"},{"name","Root"},{"userList",QJsonArray{QJsonObject{{"id","u1"},{"username","alice"}}}}};
+    f.expect("GET","/basic/relatedSoftwareList",success(related));
+    f.expect("GET","/user/getDeptTree",success(dept));
+    f.expect("GET","/resource/modelResources?upload=true&relatedSoftwareId=sw-1",success(datasets()));
+    f.expect("POST","/exchange/saveResourceList",success(QJsonArray{"dir-log"}),[](const Request& r){
+        const auto o=r.object();
+        demand(o.value("receivers")==QJsonArray{"alice"},"Missing direct receivers");
+        demand(o.value("softwareReceiver")=="GeoScope","Missing V2.8 softwareReceiver");
+    });
+    UploadResource item;
+    item.bo="a";item.bot="well";item.resourceId="local";item.resourceName="freeze";item.typeId="type";item.fileIds={"in-file"};
+    item.metadata={{"unit","","","\"m\""}};
+    demand(t->submit({item},{"alice"},"sw-1")==std::vector<std::string>{"dir-log"},"Wrong direct submission log");
+    f.verify();
+}
 int main(int argc,char** argv) {
     QCoreApplication app(argc,argv);
-    try {ordinary();multipart();sessions();lookupContracts();helperPortSetting();cancellation();return 0;}
+    try {ordinary();multipart();sessions();lookupContracts();helperPortSetting();cancellation();directDeliveryV28();return 0;}
     catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}
 }

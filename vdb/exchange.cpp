@@ -148,10 +148,10 @@ std::vector<CrsChoice> Transport::crs(bool codeSearch,int current,int size,const
     }
     return results;
 }
-std::vector<SoftwareInfo> Transport::relatedSoftware() { return softwareList(impl_->post("/basic/relatedSoftwareList")); }
+std::vector<SoftwareInfo> Transport::relatedSoftware() { return softwareList(impl_->get("/basic/relatedSoftwareList")); }
 std::vector<std::string> Transport::receiverUsernames() {
     std::set<std::string> names;
-    const auto data=impl_->post("/user/getDeptTree");
+    const auto data=impl_->get("/user/getDeptTree");
     if (data.isArray()) for (const auto& item:data.toArray()) users(item,names,0);
     else users(data,names,0);
     return {names.begin(),names.end()};
@@ -255,9 +255,12 @@ QJsonObject prepareSubmission(Transport& transport,const std::vector<UploadResou
     const std::vector<std::string>& receivers,const std::string& related,bool requireFiles) {
     require(!resources.empty(),"Empty resource submission");
     require(receivers.empty()==related.empty(),"Direct delivery requires related software and selected users");
+    std::string softwareReceiver;
     if (!related.empty()) {
         const auto programs=transport.relatedSoftware();
-        require(std::any_of(programs.begin(),programs.end(),[&](const auto& s){return s.id==related;}),"Unknown related software");
+        const auto matched=std::find_if(programs.begin(),programs.end(),[&](const auto& s){return s.id==related;});
+        require(matched!=programs.end(),"Unknown related software");
+        softwareReceiver=matched->code;
         uniqueStrings(receivers);
         const auto allowed=transport.receiverUsernames();
         for (const auto& receiver:receivers)
@@ -286,6 +289,7 @@ QJsonObject prepareSubmission(Transport& transport,const std::vector<UploadResou
     }
     QJsonObject body{{"resourceList",items}};
     if (!receivers.empty()) body.insert("receivers",strings(receivers));
+    put(body,"softwareReceiver",softwareReceiver);
     return body;
 }
 }
