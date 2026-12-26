@@ -161,11 +161,53 @@ static void checkPreparedSegyRelocation(const QTemporaryDir& temp) {
   check(service.readVolume(volumes.front().id,relocated,error)&&relocated.dataFile==u(replacement),"failed relocation preserves volume path");
   check(service.verifySource(sourceId,error),error);
 }
+static void checkExtendedTrajectoryAndTimeDepthRoundTrip(const QTemporaryDir& temp) {
+  const auto source=temp.filePath("extended-well-objects.json"),project=temp.filePath("extended-well-objects");
+  const QByteArray bytes="synthetic vdb trajectory and time-depth round-trip fixture";
+  {QFile file(source);check(file.open(QIODevice::WriteOnly)&&file.write(bytes)==bytes.size(),"write extended well-objects fixture");}
+  const auto hash=QCryptographicHash::hash(bytes,QCryptographicHash::Sha256).toHex().toStdString();
+  ParsedFile parsed;parsed.kind="vdb";parsed.status="parsed";
+  WellDataset well;well.wellInfo.wellName="EXT-RT-1";
+  TrajectorySurvey survey;survey.surveyName="vdb-survey";survey.azimuthReference="grid_north";
+  survey.surveyPoints.push_back({100.5,1.25,90.0,99.8,1.5,-2.5,500123.5,4000456.25,-88.2,"H1"});
+  survey.surveyPoints.push_back({200.0,2.5,91.5,Missing,Missing,Missing,Missing,Missing,Missing,""});
+  well.wellbore.trajectories.push_back(survey);
+  TimeDepthTable td;td.relationName="vdb-td";td.depthInfo.depthType="MD";td.depthInfo.depthUnit="m";td.timeUnit="ms";td.timeType="TWT";
+  td.depthTimePairs.push_back({1000.5,650.25,500100.0,4000400.0,-985.5,990.25});
+  td.depthTimePairs.push_back({1500.0,980.5,Missing,Missing,Missing,Missing});
+  well.timeDepthRelations.push_back(td);
+  parsed.wells.push_back(well);
+  DataService service;std::string error;long long sourceId=0;
+  check(service.createProject(u(project),"extended round-trip",error),error);
+  check(service.importPreparedFile(u(source),u(source),u(source),hash,parsed,sourceId,error),error);
+  service.closeProject();check(service.openProjectReadOnly(u(project),error),error);
+  std::vector<DataEntry> entries;
+  check(service.listData("trajectories",0,entries,error)&&entries.size()==1,error);
+  TrajectorySurvey readSurvey;
+  check(service.readTrajectory(entries.front().id,readSurvey,error)&&readSurvey.surveyPoints.size()==2,"extended trajectory persisted");
+  const auto& sp0=readSurvey.surveyPoints[0];const auto& sp1=readSurvey.surveyPoints[1];
+  check(sp0.measuredDepth==100.5&&sp0.inclinationDegrees==1.25&&sp0.azimuthDegrees==90.0&&
+        sp0.verticalDepth==99.8&&sp0.eastOffset==1.5&&sp0.northOffset==-2.5&&
+        sp0.projectedX==500123.5&&sp0.projectedY==4000456.25&&sp0.elevation==-88.2&&sp0.horizontalBranch=="H1",
+        "extended trajectory components survive save/read round-trip");
+  check(sp1.measuredDepth==200.0&&std::isnan(sp1.verticalDepth)&&std::isnan(sp1.eastOffset)&&
+        std::isnan(sp1.northOffset)&&std::isnan(sp1.projectedX)&&std::isnan(sp1.projectedY)&&
+        std::isnan(sp1.elevation)&&sp1.horizontalBranch.empty(),"missing extended trajectory components stay Missing");
+  check(service.listData("time_depth",0,entries,error)&&entries.size()==1,error);
+  TimeDepthTable readTd;
+  check(service.readTimeDepth(entries.front().id,readTd,error)&&readTd.depthTimePairs.size()==2,"extended time-depth persisted");
+  check(readTd.depthTimePairs[0].depthValue==1000.5&&readTd.depthTimePairs[0].timeValue==650.25&&
+        readTd.depthTimePairs[0].z==-985.5&&readTd.depthTimePairs[0].verticalDepth==990.25,
+        "time-depth verticalDepth survives save/read round-trip");
+  check(readTd.depthTimePairs[1].depthValue==1500.0&&std::isnan(readTd.depthTimePairs[1].verticalDepth),
+        "missing time-depth verticalDepth stays Missing");
+}
 int main(int argc,char** argv) {
   QCoreApplication app(argc,argv);
   try {
     QTemporaryDir temp; const auto source=temp.filePath("source.las");
     checkBoundedRowBatches(temp);
+    checkExtendedTrajectoryAndTimeDepthRoundTrip(temp);
     const QByteArray original="host normalized source\n";
     QFile file(source); check(file.open(QIODevice::WriteOnly),"write source"); file.write(original); file.close();
     const auto hash=QCryptographicHash::hash(original,QCryptographicHash::Sha256).toHex().toStdString();

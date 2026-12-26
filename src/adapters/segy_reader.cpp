@@ -165,8 +165,11 @@ struct Reader::Impl {
         x = y = Missing;
         // 单个道若声明不同坐标单位，XY留空；原生振幅仍可读，严格XY提取会拒绝。
         if (!coordinatesPresent || u16(h,88) != facts.coordinateUnitsCode) return;
+        const int rawX = i32(h,xAt), rawY = i32(h,yAt);
+        // 道头中未记录的 (0, 0) 平面坐标按缺失处理，避免污染仿射拟合或返回伪零坐标。
+        if (rawX == 0 && rawY == 0) return;
         const double factor = scale(i16(h,70));
-        x = i32(h,xAt) * factor; y = i32(h,yAt) * factor;
+        x = rawX * factor; y = rawY * factor;
     }
     void addCoordinate(int ordinal, const Header& h) {
         const int units = u16(h,88);
