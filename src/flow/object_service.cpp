@@ -113,15 +113,15 @@ bool DataService::readTimeDepth(long long id,TimeDepthTable& t,std::string& e)co
     t.positionDepthInfo=readDepth(o["positionDepth"].toObject());
     t.coordinateSystem=s(o["coordinateSystem"].toString());t.coordinateUnit=s(o["coordinateUnit"].toString());
     t.sourceSheet=s(o["sourceSheet"].toString());t.sourceFile=s(impl_->store.absolutePath(r.value(2).toString()));
-    // Older persisted two-column tables have no XYZ keys; jnumber leaves them Missing.
-    for(auto item:o["points"].toArray()){auto p=item.toObject();t.depthTimePairs.push_back({jnumber(p["depth"]),jnumber(p["time"]),jnumber(p["x"]),jnumber(p["y"]),jnumber(p["z"])});}
+    // Older persisted two-column tables have no XYZ/verticalDepth keys; jnumber leaves them Missing.
+    for(auto item:o["points"].toArray()){auto p=item.toObject();t.depthTimePairs.push_back({jnumber(p["depth"]),jnumber(p["time"]),jnumber(p["x"]),jnumber(p["y"]),jnumber(p["z"]),jnumber(p["verticalDepth"])});}
     // 已确认 negated 口径：读取按标准域交付（基准面以下时间为正）；数据库
     // 原值不动（确认只写元数据，save_parsed 落库路径也永不套用本约定）。
     if(t.timeSign=="negated")for(auto& p:t.depthTimePairs)if(std::isfinite(p.timeValue))p.timeValue=-p.timeValue;
     return true;
 }
 bool DataService::readTrajectory(long long id,TrajectorySurvey& t,std::string& e)const{
-    t={};QSqlQuery r;if(!impl_->store.exec("SELECT name,payload FROM well_objects WHERE id=? AND kind='trajectories'",{id},e,&r))return false;if(!r.next()){e="测斜资料不存在";return false;}t.surveyName=s(r.value(0).toString());auto o=object(r.value(1).toString());t.azimuthReference=s(o["azimuthReference"].toString());for(auto item:o["points"].toArray()){auto p=item.toObject();t.surveyPoints.push_back({jnumber(p["md"]),jnumber(p["inclination"]),jnumber(p["azimuth"])});}return true;
+    t={};QSqlQuery r;if(!impl_->store.exec("SELECT name,payload FROM well_objects WHERE id=? AND kind='trajectories'",{id},e,&r))return false;if(!r.next()){e="测斜资料不存在";return false;}t.surveyName=s(r.value(0).toString());auto o=object(r.value(1).toString());t.azimuthReference=s(o["azimuthReference"].toString());for(auto item:o["points"].toArray()){auto p=item.toObject();t.surveyPoints.push_back({jnumber(p["md"]),jnumber(p["inclination"]),jnumber(p["azimuth"]),jnumber(p["verticalDepth"]),jnumber(p["eastOffset"]),jnumber(p["northOffset"]),jnumber(p["projectedX"]),jnumber(p["projectedY"]),jnumber(p["elevation"]),s(p["horizontalBranch"].toString())});}return true;
 }
 bool DataService::assignTimeDepthWell(long long id,long long wellId,std::string& e){
     TimeDepthTable table;if(!readTimeDepth(id,table,e))return false;if(wellId<0){e="井编号无效";return false;}if(wellId){WellInfo w;if(!readWellInfo(wellId,w,e))return false;}
