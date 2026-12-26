@@ -381,8 +381,10 @@ int main(int argc, char** argv) {
         const auto zeroXyId = importVolume(service, zeroXyPath, error);
         require(service.readSeismicTrace(zeroXyId, 0, {}, trace, error), error);
         require(!std::isfinite(trace.x) && !std::isfinite(trace.y), "unrecorded (0,0) trace coordinates remain Missing");
-        require(service.readSeismicLine(zeroXyId, "inline", 100, lineOptions, line, error), error);
-        require(!std::isfinite(line.x[0]) && !std::isfinite(line.y[0]) && std::isfinite(line.x[1]) && std::isfinite(line.y[1]),
+        SectionReadOptions zeroXyOptions; zeroXyOptions.firstTime = 102; zeroXyOptions.lastTime = 106; zeroXyOptions.maxColumns = 4;
+        require(service.readSeismicLine(zeroXyId, "inline", 100, zeroXyOptions, line, error), error);
+        require(line.x.size() >= 2 && line.y.size() >= 2 &&
+            !std::isfinite(line.x[0]) && !std::isfinite(line.y[0]) && std::isfinite(line.x[1]) && std::isfinite(line.y[1]),
             "unrecorded (0,0) trace stays Missing while neighbor keeps real XY");
         SeismicVolume zeroXyVol; require(service.readVolume(zeroXyId, zeroXyVol, error), error);
         zeroXyVol.geometry.coordinateSystem = "TEST_ONLY_CRS"; zeroXyVol.geometry.coordinateUnit = "m";
@@ -392,7 +394,7 @@ int main(int argc, char** argv) {
         zeroXySec.coordinateSystem = zeroXyVol.geometry.coordinateSystem; zeroXySec.coordinateUnit = "m";
         zeroXySec.pathPoints = {{500050, 4000000}, {500150, 4000000}}; long long zeroXySecId = 0;
         require(service.saveSection(zeroXySecId, zeroXySec, error), error);
-        require(service.extractSection(zeroXySecId, lineOptions, line, error) && !line.amplitudes.empty(),
+        require(service.extractSection(zeroXySecId, zeroXyOptions, line, error) && !line.amplitudes.empty(),
             "affine coordinate map remains valid when a probed trace has unrecorded (0,0) XY");
         done("unrecorded (0,0) trace coordinates stay Missing and do not pollute affine fit");
 
