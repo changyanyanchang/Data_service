@@ -83,7 +83,7 @@ struct Fixture {
     int inlineCount = 3, crosslineCount = 4, sampleCount = 8;
     int missingOrdinal = -1;
     int mismatchOrdinal = -1;
-    int mismatchKind = 0; // 1=inline, 2=dt, 3=delay, 4=ns, 5=coordinate units
+    int mismatchKind = 0; // 1=inline, 2=dt, 3=delay, 4=ns, 5=coordinate units, 6=zero XY
     bool coordinates = true;
     bool duplicateKeys = false;
     bool legacyKeys = false;
@@ -113,6 +113,7 @@ QByteArray header(int ordinal, int il, int xl, const Fixture& spec, int delay = 
         if (spec.mismatchKind == 3) put(h, 108, qint16(delay + 2), spec.little);
         if (spec.mismatchKind == 4) put(h, 114, quint16(spec.sampleCount - 1), spec.little);
         if (spec.mismatchKind == 5) put(h, 88, quint16(2), spec.little);
+        if (spec.mismatchKind == 6) { put(h, 180, qint32(0), spec.little); put(h, 184, qint32(0), spec.little); }
     }
     return h;
 }
@@ -374,6 +375,26 @@ int main(int argc, char** argv) {
         require(service.saveSection(sectionId,testPath,error),error);
         require(!service.extractSection(sectionId,allColumns,line,error)&&line.amplitudes.empty(),"strict XY extraction rejects unprobed angular-unit trace");
         done("per-trace coordinate units cannot bypass spatial validation");
+
+        Fixture zeroXy; zeroXy.mismatchOrdinal = 0; zeroXy.mismatchKind = 6;
+        const QString zeroXyPath = temp.path() + "/zero-xy-trace.sgy"; fixture(zeroXyPath, zeroXy);
+        const auto zeroXyId = importVolume(service, zeroXyPath, error);
+        require(service.readSeismicTrace(zeroXyId, 0, {}, trace, error), error);
+        require(!std::isfinite(trace.x) && !std::isfinite(trace.y), "unrecorded (0,0) trace coordinates remain Missing");
+        require(service.readSeismicLine(zeroXyId, "inline", 100, lineOptions, line, error), error);
+        require(!std::isfinite(line.x[0]) && !std::isfinite(line.y[0]) && std::isfinite(line.x[1]) && std::isfinite(line.y[1]),
+            "unrecorded (0,0) trace stays Missing while neighbor keeps real XY");
+        SeismicVolume zeroXyVol; require(service.readVolume(zeroXyId, zeroXyVol, error), error);
+        zeroXyVol.geometry.coordinateSystem = "TEST_ONLY_CRS"; zeroXyVol.geometry.coordinateUnit = "m";
+        zeroXyVol.sampling.timeType = "TWT"; zeroXyVol.sampling.timeReference = "TEST_ONLY_DATUM";
+        require(service.saveVolume(zeroXyId, zeroXyVol, error), error);
+        SeismicSection zeroXySec; zeroXySec.parentVolumeId = int(zeroXyId); zeroXySec.sectionName = "zero xy fit check";
+        zeroXySec.coordinateSystem = zeroXyVol.geometry.coordinateSystem; zeroXySec.coordinateUnit = "m";
+        zeroXySec.pathPoints = {{500050, 4000000}, {500150, 4000000}}; long long zeroXySecId = 0;
+        require(service.saveSection(zeroXySecId, zeroXySec, error), error);
+        require(service.extractSection(zeroXySecId, lineOptions, line, error) && !line.amplitudes.empty(),
+            "affine coordinate map remains valid when a probed trace has unrecorded (0,0) XY");
+        done("unrecorded (0,0) trace coordinates stay Missing and do not pollute affine fit");
 
         for (int kind : {2,3,4}) {
             Fixture badAxis; badAxis.mismatchOrdinal = 5; badAxis.mismatchKind = kind;
