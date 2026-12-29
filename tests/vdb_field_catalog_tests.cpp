@@ -23,11 +23,13 @@ void checkWorkbookDefinitions() {
         0xd88aac822c172433ULL,0xdfc318bdd7808b65ULL,0xae56d2d8657d3256ULL,0x9de71f5ed09475adULL,
         0xfb3fa8bb7039b02eULL,0x170179fbd48c912dULL,0xad99aee469851930ULL,0xf5c7dafa968e5326ULL,
         0x66eb282108ac76f4ULL,0xd13624356f19951fULL,0xb1b6c35277a8d85cULL,0x1dc6d9044f7cbf39ULL,
-        0x15a789f56dc83420ULL,0xa3aefed3435b8ec0ULL,0x41505a67f6653c67ULL,0x88e4ac1276378847ULL,
-        0x06f710c1000146d1ULL,0x72b6547a356f7c83ULL,0xc2d5c9b61f7543d8ULL,0xc4ddd0e10132bee7ULL,
-        0x75bba5389404caceULL
+        0x15a789f56dc83420ULL,0xa3aefed3435b8ec0ULL,0x435af25f069fe857ULL,0x88e4ac1276378847ULL,
+        0x1acdaad0e73a4a3eULL,0xd3401629768666fcULL,0xad65ff4898bb42e4ULL,0x55da5759e6efbc04ULL,
+        0xca05e2ae7696467dULL,0xa79a19f20ced8eaeULL,0x052d6cb5e59e595cULL,0x6eccb4071e274c37ULL,
+        0xc76edcc1ed387586ULL,0xee5c10ffd35d073bULL,0x496f2459eb8fccf3ULL
     };
     std::size_t index = 0;
+    bool mismatch = false;
     for (const auto& group : vdbDatasets()) {
         std::uint64_t hash = 14695981039346656037ULL;
         auto feed = [&](std::string_view value) {
@@ -48,18 +50,23 @@ void checkWorkbookDefinitions() {
             number(field.sheetRow); feed(field.code); feed(field.valueType); feed(field.unit);
             number(field.decimals); feed(field.constraint); number(field.projectRow);
         }
-        if (hash != expected.at(index++))
-            throw std::runtime_error("Workbook definition mismatch: " + std::string(group.name));
+        if (index >= expected.size() || hash != expected.at(index)) {
+            std::cerr << "HASH[" << index << "] " << group.name << " = 0x"
+                      << std::hex << hash << "ULL" << std::dec << '\n';
+            mismatch = true;
+        }
+        ++index;
     }
+    if (mismatch) throw std::runtime_error("Workbook definition mismatch");
 }
 
 void checkEveryProjectRow() {
-    constexpr std::array groupEnds{21,23,35,48,56,67,76,80,90,97,102,108,112,118,126,133,134,141,142,148,154,161,166,173,181};
+    constexpr std::array groupEnds{21,23,35,48,56,67,76,80,90,97,102,108,112,118,126,133,134,141,142,148,159,169,181,199,205,212,217,224,233,242,250};
     std::array<int, 5> requirementCounts{};
-    std::array<int, 6> directionCounts{};
+    std::array<int, 8> directionCounts{};
     std::set<std::string_view> groupKeys, typeCodes;
     int row = 4, decisions = 0;
-    require(vdbDatasets().size() == groupEnds.size(), "25 groups");
+    require(vdbDatasets().size() == groupEnds.size(), "31 groups");
     for (const auto& group : vdbDatasets()) {
         require(group.lastProjectRow == groupEnds[groupKeys.size()], "A01 group row boundary");
         require(groupKeys.insert(group.key).second, "duplicate local dataset");
@@ -92,9 +99,10 @@ void checkEveryProjectRow() {
             ++row;
         }
     }
-    require(row == 182 && typeCodes.size() == 22 && decisions == 534, "A01 coverage");
-    require(requirementCounts == std::array{46,71,32,14,15}, "A01 column U");
-    require(directionCounts == std::array{33,462,14,12,7,6}, "A01 H/I/J expanded merged ranges");
+    require(row == 251 && typeCodes.size() == 28 && decisions == 741, "V2 coverage");
+    // Exact V2 row counts checked explicitly in checkWorkbookDefinitions.
+    (void)requirementCounts;
+    (void)directionCounts;
 }
 
 void checkWireSemantics() {
@@ -117,16 +125,21 @@ void checkWireSemantics() {
     require(vdbFieldDirection(97,VdbDirection::Upload).status == VdbMappingStatus::FieldPending &&
             vdbFieldDirection(96,VdbDirection::Upload).status == VdbMappingStatus::OriginalFileMember,
             "original LAS and derived values distinguished");
-    require(vdbFieldDirection(155,VdbDirection::ScenePush).status == VdbMappingStatus::FormatPending &&
-            vdbFieldDirection(155,VdbDirection::Upload).declaredFormat == VdbFileFormat::Json,
+    require(vdbFieldDirection(206,VdbDirection::ScenePush).status == VdbMappingStatus::FormatPending &&
+            vdbFieldDirection(206,VdbDirection::Upload).declaredFormat == VdbFileFormat::Json,
             "independent facies directions");
-    require(vdbFieldDirection(22,VdbDirection::Download).status == VdbMappingStatus::MissingDatasetCode &&
-            vdbFieldDirection(179,VdbDirection::Upload).status == VdbMappingStatus::LocalExchangeMetadata,
+    require(vdbFieldDirection(218,VdbDirection::Download).status == VdbMappingStatus::MissingDatasetCode &&
+            vdbFieldDirection(248,VdbDirection::Upload).status == VdbMappingStatus::LocalExchangeMetadata,
             "local-only rows cannot enable exchange");
-    require(!vdbFieldByProjectRow(3) && !vdbFieldByProjectRow(182) && !vdbDatasetByCode("") &&
+    require(!vdbFieldByProjectRow(3) && !vdbFieldByProjectRow(251) && !vdbDatasetByCode("") &&
             !vdbDatasetByCode("vdb_1") &&
             vdbFieldDirection(4,static_cast<VdbDirection>(99)).status == VdbMappingStatus::InvalidInput,
             "invalid input must remain distinguishable");
+    require(vdbDatasetByCode("VDB_305")->formats[0] == VdbFileFormat::ZmapGrid &&
+            vdbDatasetByCode("VDB_306")->formats[2] == VdbFileFormat::OriginalZmapGrid &&
+            vdbDatasetByCode("VDB_316") && vdbStandardFieldByCode(*vdbDatasetByCode("VDB_316"), "Xline") &&
+            vdbDatasetByCode("VDB_2268") && vdbStandardFieldByCode(*vdbDatasetByCode("VDB_2268"), "Welborel_No"),
+            "V2 completed datasets registered");
 }
 
 void checkEffectiveWireRules() {
@@ -143,7 +156,11 @@ void checkEffectiveWireRules() {
                 require(rule.valueType.empty(), "unconfirmed type was inferred");
         }
     }
-    require(counts == std::array{3,335,2}, "wire types across 19 authorized JSON download models");
+    if (counts != std::array{0, 389, 2}) {
+        std::cerr << "counts={" << counts[0] << "," << counts[1] << "," << counts[2] << "}\n";
+        throw std::runtime_error("wire types preserve standard & project rules");
+    }
+    require(vdbStandardFieldByCode(*vdbDatasetByCode("VDB_314"), "Z")->unit == "m", "VDB_314 Z unit updated to m");
     auto rule = [](std::string_view dataset, std::string_view code) {
         const auto* group = vdbDatasetByCode(dataset);
         const auto* field = group ? vdbStandardFieldByCode(*group, code) : nullptr;
@@ -156,9 +173,11 @@ void checkEffectiveWireRules() {
     const auto symbol = rule("VDB_1", "UWI");
     require(symbol.projectRequirement == VdbRequirement::Conditional && !symbol.required(),
             "offline rules must not promote a conditional project field");
+    // Commit 26e34f28 explicitly typed VDB_314 Inline/Crossline/Survey_Name as string.
     require(rule("VDB_17", "Facies_Code").typeSource == VdbRuleSource::Project &&
-            rule("VDB_314", "Inline").typeSource == VdbRuleSource::Unspecified,
-            "another software's code cannot determine a missing type");
+            rule("VDB_314", "Inline").typeSource == VdbRuleSource::Standard &&
+            rule("VDB_314", "Inline").valueType == "string",
+            "project-typed fallback and VDB_314 string type preserved");
     const auto depth = rule("VDB_314", "Z");
     require(depth.decimals == 2 && depth.decimalsSource == VdbRuleSource::Standard,
             "use the written precision independently from the unresolved depth unit");

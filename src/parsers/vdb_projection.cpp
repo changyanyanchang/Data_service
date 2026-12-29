@@ -134,11 +134,16 @@ void projectVdbRecords(const VdbDatasetDefinition& group, VdbDecodedFile& file,
         SourceRecord source(record);
         const int sourceRow = static_cast<int>(index + 1);
         const auto wellName = source.text("Well_Name");
-        if (group.typeCode == "VDB_301" || group.typeCode == "VDB_303" || group.typeCode == "VDB_308" ||
-            group.typeCode == "VDB_313" || group.typeCode == "VDB_314" || group.typeCode == "VDB_315") {
-            const bool fault = group.typeCode == "VDB_301" || group.typeCode == "VDB_303";
+        if (group.typeCode == "VDB_301" || group.typeCode == "VDB_302" || group.typeCode == "VDB_303" ||
+            group.typeCode == "VDB_304" || group.typeCode == "VDB_308" || group.typeCode == "VDB_313" ||
+            group.typeCode == "VDB_314" || group.typeCode == "VDB_315" || group.typeCode == "VDB_316") {
+            const bool fault = group.typeCode == "VDB_301" || group.typeCode == "VDB_302" ||
+                               group.typeCode == "VDB_303" || group.typeCode == "VDB_304";
             const bool boundary = group.typeCode == "VDB_308";
-            const bool line2D = group.typeCode == "VDB_303" || group.typeCode == "VDB_315";
+            const bool line2D = group.typeCode == "VDB_303" || group.typeCode == "VDB_304" ||
+                                group.typeCode == "VDB_315" || group.typeCode == "VDB_316";
+            const bool depthDomain = group.typeCode == "VDB_302" || group.typeCode == "VDB_304" ||
+                                     group.typeCode == "VDB_314" || group.typeCode == "VDB_316";
             auto name = source.text(fault || boundary ? "Fault_Name" : "Strata_Name");
             auto survey = source.text("Survey_Name");
             auto line = source.text("Line_Name");
@@ -149,17 +154,20 @@ void projectVdbRecords(const VdbDatasetDefinition& group, VdbDecodedFile& file,
                     SeismicInterpretationKind::FaultBoundary : SeismicInterpretationKind::Horizon;
                 item.dimension = boundary ? SeismicDimension::Unknown : line2D ?
                     SeismicDimension::Line2D : SeismicDimension::Survey3D;
-                item.domain = boundary ? SeismicVerticalDomain::Unknown : group.typeCode == "VDB_314" ?
+                item.domain = boundary ? SeismicVerticalDomain::Unknown : depthDomain ?
                     SeismicVerticalDomain::Depth : SeismicVerticalDomain::Time;
                 item.name = name;
                 item.surveyName = survey;
                 item.coordinateUnit = fieldUnit(group,"X");
-                if (group.typeCode != "VDB_314") item.verticalUnit = fieldUnit(group,"Z");
+                item.verticalUnit = fieldUnit(group,"Z");
             }
             auto& point = model.seismicInterpretations[it->second].points.emplace_back();
             if (line2D) {
                 point.lineName = line;
                 point.cdp = source.label(record,"Trace");
+                point.inlineLabel = source.label(record,"Inline");
+                point.crosslineLabel = source.label(record,
+                    group.typeCode == "VDB_315" || group.typeCode == "VDB_316" ? "Xline" : "Crossline");
             } else if (!boundary) {
                 point.inlineLabel = source.label(record,"Inline");
                 point.crosslineLabel = source.label(record,"Crossline");
@@ -169,9 +177,10 @@ void projectVdbRecords(const VdbDatasetDefinition& group, VdbDecodedFile& file,
             point.y = source.number("Y");
             point.longitude = source.number("Longitude");
             point.latitude = source.number("Latitude");
-            // A01 requires metres but A02 declares this depth dataset's Z in
-            // milliseconds. Keep the token in the source record until clarified.
-            if (!boundary && group.typeCode != "VDB_314") point.zTime = source.number("Z");
+            if (!boundary) {
+                if (depthDomain) point.zDepth = source.number("Z");
+                else point.zTime = source.number("Z");
+            }
         }
         if (group.typeCode == "VDB_313") {
             int in = 0, cross = 0;
@@ -300,8 +309,6 @@ void projectVdbRecords(const VdbDatasetDefinition& group, VdbDecodedFile& file,
     }
     if (deferredSurface)
         model.issues.push_back({"VDB_GRID_LABEL_PRESERVED","测线编号在转为整数时会丢失来源表达，保留原始记录。","","",0,false});
-    if (group.typeCode == "VDB_314")
-        model.issues.push_back({"VDB_Z_UNIT_CONFLICT","A01 S142 为 m，A02 深度域三维层位 F6 为 ms，原始 Z 保留待核对。","","",0,false});
     if (group.typeCode == "VDB_16")
         model.issues.push_back({"VDB_TIME_DEPTH_REFERENCE_UNKNOWN","MD、TVDSS 和双程时间分别保留；缺少已确认的深度起算面、时间零点或原始符号约定。","","",0,false});
     if (group.typeCode == "VDB_308")

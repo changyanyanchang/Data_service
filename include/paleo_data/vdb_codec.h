@@ -68,6 +68,31 @@ bool writeVdbLocalRevisionFile(const VdbCodecProfile& profile, std::span<const V
                                const std::string& path, std::string& error,
                                const CancelCheck& cancelled = {});
 
+struct VdbZmapGrid {
+    std::string typeCode;                 // VDB_305 (time, ms) or VDB_306 (depth, m)
+    std::vector<std::string> comments;    // Leading "!" comment lines without newline
+    std::string fileType = "GRID";        // Token 2 of @Grid HEADER line
+    int nodesPerLine = 5;
+    int fieldWidth = 15;
+    double nullValue = -99999.0;
+    std::string nullText;                 // Optional 2nd null token (e.g. ZONZ/MISSING/99999)
+    int decimalPlaces = 7;                // 0 allowed on input; 7 recommended on output
+    int startColumn = 1;
+    int rowCount = 0;
+    int colCount = 0;
+    double xMin = 0.0, xMax = 0.0, yMin = 0.0, yMax = 0.0;
+    double rotationAngle = 0.0, dx = 0.0, dy = 0.0;
+    std::vector<double> values;           // rowCount * colCount; NaN represents nullValue/nullText
+};
+
+// Parse / validate / write a ZMAP+ grid file (VDB_305 time / VDB_306 depth).
+// Outputs are cleared on error.
+bool parseVdbZmapGridFile(std::string_view typeCode, const std::string& path,
+                          VdbZmapGrid& grid, std::string& error,
+                          const CancelCheck& cancelled = {});
+bool writeVdbZmapGridFile(const VdbZmapGrid& grid, const std::string& path,
+                          std::string& error, const CancelCheck& cancelled = {});
+
 // Standard software-side JSON profile of one catalogue dataset: a bare array of records, ISO
 // calendar dates and exactly the catalogue's required fields, with the default budgets. False
 // when the catalogue has no such dataset or its download side is not a model-defined JSON file

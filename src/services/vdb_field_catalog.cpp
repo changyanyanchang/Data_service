@@ -51,15 +51,27 @@ constexpr VdbDatasetDefinition kDatasets[] = {
      {Format::Json, Format::Unspecified, Format::Unspecified}},
     {"timeHorizon2D", "解释层位_时间域_2D", "VDB_315", "地震工区", 143, 148, 71,
      {Format::Json, Format::Json, Format::Json}},
-    {"seismicVolume3D", "地震数据体_3D", "VDB_2067", "地震工区", 149, 154, 85,
+    {"depthHorizon2D", "解释层位_深度域_2D", "VDB_316", "地震工区", 149, 159, 72,
+     {Format::Json, Format::Json, Format::Json}},
+    {"depthFault3D", "断层_深度域_3D", "VDB_302", "地震工区", 160, 169, 65,
+     {Format::Json, Format::Json, Format::Json}},
+    {"depthFault2D", "断层_深度域_2D", "VDB_304", "地震工区", 170, 181, 67,
+     {Format::Json, Format::Json, Format::Json}},
+    {"seismicWavelet", "地震子波", "VDB_2268", "地震工区", 182, 199, 84,
+     {Format::Json, Format::Json, Format::Json}},
+    {"seismicVolume3D", "地震数据体_3D", "VDB_2067", "地震工区", 200, 205, 85,
      {Format::SegY, Format::SegY, Format::OriginalSegY}},
-    {"wellFacies", "单井相", "VDB_17", "井筒", 155, 161, 9,
+    {"wellFacies", "单井相", "VDB_17", "井筒", 206, 212, 9,
      {Format::Json, Format::Unspecified, Format::Json}},
-    {"sedimentaryFacies", "沉积相", "VDB_504", "地震工区", 162, 166, 63,
+    {"sedimentaryFacies", "沉积相", "VDB_504", "地震工区", 213, 217, 63,
      {Format::Unspecified, Format::Unspecified, Format::Unspecified}},
-    {"faciesEvidence", "单井相证据表", "", "井筒", 167, 173, 0,
+    {"faciesEvidence", "单井相证据表", "", "井筒", 218, 224, 0,
      {Format::Json, Format::Unspecified, Format::Json}},
-    {"exchangeMetadata", "交换对象与资源绑定", "", "接口元数据", 174, 181, 0,
+    {"horizonGridTime", "层位网格_时间域", "VDB_305", "地震工区", 225, 233, 69,
+     {Format::ZmapGrid, Format::ZmapGrid, Format::OriginalZmapGrid}},
+    {"horizonGridDepth", "层位网格_深度域", "VDB_306", "地震工区", 234, 242, 70,
+     {Format::ZmapGrid, Format::ZmapGrid, Format::OriginalZmapGrid}},
+    {"exchangeMetadata", "交换对象与资源绑定", "", "接口元数据", 243, 250, 0,
      {Format::Json, Format::Json, Format::Json}},
 };
 
@@ -229,44 +241,119 @@ constexpr VdbFieldDefinition kFields[] = {
     {146, "twoWayTime", "双程旅行时TWT", "", "Z", Shape::Number, Requirement::Required, -1, 2, "ms", "", "", ""},
     {147, "x", "X坐标", "", "X", Shape::Number, Requirement::Unspecified, -1, -1, "", "", "", ""},
     {148, "y", "Y坐标", "", "Y", Shape::Number, Requirement::Unspecified, -1, -1, "", "", "", ""},
-    // 地震数据体_3D  (A01 149–154)
-    {149, "originalFile", "原始地震体文件", "SeismicVolume.dataFile", "—（文件）", Shape::File, Requirement::Required, -1, -1, "", "", "待确认", ""},
-    {150, "volumeName", "地震体名称", "SeismicVolume.volumeName", "待确认", Shape::Text, Requirement::Required, -1, -1, "", "", "", ""},
-    {151, "geometry", "测线范围与道数", "SeismicGeometry", "—（SEG-Y 道头）", Shape::Structure, Requirement::Conditional, -1, -1, "", "", "", ""},
-    {152, "sampling", "首样时间及采样间隔", "SeismicSampling.firstTime / sampleInterval", "—（SEG-Y 文件头／道头）", Shape::Number, Requirement::Conditional, -1, -1, "ms / s", "", "", ""},
-    {153, "timeConvention", "时间类型与时间零点", "SeismicSampling.timeType / timeReference", "待确认", Shape::Structure, Requirement::Conditional, -1, -1, "", "", "", ""},
-    {154, "amplitudes", "振幅数组", "readSeismicTrace / readSeismicLine / readSeismicTimeSlice", "—（SEG-Y 文件体）", Shape::FloatArray, Requirement::Conditional, -1, -1, "随文件", "", "", ""},
-    // 单井相  (A01 155–161)
-    {155, "wellName", "井名", "WellInfo.wellName", "Well_Name", Shape::Text, Requirement::Required, -1, -1, "", "", "待确认", ""},
-    {156, "topMeasuredDepth", "井段顶深", "GeologicalInterval.topDepth", "Top_MD", Shape::Number, Requirement::Required, -1, -1, "m / ft", "", "", ""},
-    {157, "bottomMeasuredDepth", "井段底深", "GeologicalInterval.bottomDepth", "Bottom_MD", Shape::Number, Requirement::Required, -1, -1, "m / ft", "", "", ""},
-    {158, "faciesName", "沉积相 / 相名称", "GeologicalInterval.faciesType", "Facies_Name", Shape::Text, Requirement::Required, -1, -1, "", "", "", ""},
-    {159, "faciesCode", "相代码", "GeologicalInterval.properties（建议）", "Facies_Code", Shape::Text, Requirement::Conditional, -1, -1, "", "", "", ""},
-    {160, "description", "相描述", "GeologicalInterval.properties（建议）", "Description", Shape::Text, Requirement::Optional, -1, -1, "", "", "", ""},
-    {161, "schemeRevision", "成果与地层方案绑定", "SubIntervalResultBinding.schemeRevision / assetRef", "待确认", Shape::Text, Requirement::Conditional, -1, -1, "", "", "", ""},
-    // 沉积相  (A01 162–166)
-    {162, "strataNames", "图件关联层位", "GeologicalMap.stratigraphicNames", "Strata_Name", Shape::TextArray, Requirement::Conditional, -1, -1, "", "", "油气田_沉积相", "YQT_CWCJXFXYJJL_Strata_Name"},
-    {163, "faciesName", "相带相名称", "", "Facies_Name", Shape::Text, Requirement::Pending, -1, -1, "", "", "", "YQT_CWCJXFXYJJL_Facies_Name"},
-    {164, "boundaryCoordinates", "相带边界坐标", "", "Longitude / Latitude", Shape::Geometry, Requirement::Pending, -1, -1, "", "已确认 EPSG / WKT", "", ""},
-    {165, "boundaryGroup", "边界分组标记", "", "Index", Shape::TextOrInteger, Requirement::Pending, -1, -1, "", "", "", "YQT_CWCJXFXYJJL_Sign_NO"},
-    {166, "mapAssets", "图件及配准文件", "GeologicalMap.imagePath / georeferenceFile", "待确认", Shape::File, Requirement::Optional, -1, -1, "", "配准文件声明", "", ""},
-    // 单井相证据表  (A01 167–173)
-    {167, "wellName", "井号", "", "Well_Name", Shape::Text, Requirement::Required, -1, -1, "", "", "", ""},
-    {168, "topMeasuredDepth", "顶深", "", "Top_MD", Shape::Number, Requirement::Required, -1, 2, "m", "", "", ""},
-    {169, "bottomMeasuredDepth", "底深", "", "Bottom_MD", Shape::Number, Requirement::Required, -1, 2, "m", "", "", ""},
-    {170, "evidenceType", "证据类型（岩心 / 井壁取心、岩屑录井、测井相、气测、成像测井、地震）", "FaciesEvidence.evidenceType", "—（需扩展）", Shape::Enumeration, Requirement::Required, 64, -1, "", "", "", ""},
-    {171, "evidenceCode", "证据编号（壁心编号、岩心回次号、成像测井段号、录井照片编号）", "FaciesEvidence.evidenceCode", "—（需扩展）", Shape::Text, Requirement::Conditional, 64, -1, "", "", "", ""},
-    {172, "description", "证据描述（层理类型、粒序、冲刷构造、生物扰动、化石、结核、含油性、测井曲线形态（钟形、漏斗形、箱形、指状）", "FaciesEvidence.evidenceDescription", "—（需扩展）", Shape::Text, Requirement::Required, 1000, -1, "", "", "", ""},
-    {173, "logFaciesTag", "测井相标识（GR 形态、RT 形态、齿化特征）", "FaciesEvidence.logFaciesTag", "—（需扩展）", Shape::Text, Requirement::Conditional, 128, -1, "", "", "", ""},
-    // 交换对象与资源绑定  (A01 174–181)
-    {174, "standardObject", "标准对象与对象类型", "宿主绑定 ↔ 工区内对象 ID", "bo / bot", Shape::Structure, Requirement::Required, -1, -1, "", "", "", ""},
-    {175, "datasetId", "运行时数据集 ID", "宿主数据集映射", "typeId", Shape::Text, Requirement::Required, -1, -1, "", "", "", ""},
-    {176, "resourceId", "远端资源身份", "宿主交换记录 ↔ sourceId", "resourceId", Shape::Text, Requirement::Required, -1, -1, "", "", "", ""},
-    {177, "fileAndLogIds", "文件与状态日志", "宿主交换记录", "fileId / logId", Shape::Text, Requirement::Required, -1, -1, "", "", "", ""},
-    {178, "batchIds", "上传包／推送批次", "宿主交换记录", "packageId / pushDataBachId", Shape::Text, Requirement::Conditional, -1, -1, "", "", "", ""},
-    {179, "sourceFingerprint", "原件指纹和来源 ID", "SourceIndexEntry.sha256 / id", "—（本地）", Shape::Text, Requirement::Conditional, -1, -1, "", "", "", ""},
-    {180, "importStatus", "本地导入状态", "ParsedFile.status / ParseIssue", "—（本地）", Shape::Enumeration, Requirement::Required, -1, -1, "", "", "", ""},
-    {181, "resultVersion", "平台及本地成果版本", "CatalogVersion / SubIntervalResultBinding", "待确认", Shape::Structure, Requirement::Conditional, -1, -1, "", "", "", ""},
+    // 解释层位_深度域_2D  (V2 149–159)
+    {149, "strataName", "层位名称", "SeismicHorizon.horizonName", "Strata_Name", Shape::Text, Requirement::Optional, -1, -1, "", "", "", ""},
+    {150, "longitude", "经度", "SeismicHorizonPoint.longitude", "Longitude", Shape::Number, Requirement::Required, -1, 6, "°", "已确认 EPSG / WKT", "", ""},
+    {151, "latitude", "纬度", "SeismicHorizonPoint.latitude", "Latitude", Shape::Number, Requirement::Required, -1, 6, "°", "已确认 EPSG / WKT", "", ""},
+    {152, "depth", "深度域Z值", "SeismicHorizonPoint.zDepth", "Z", Shape::Number, Requirement::Required, -1, 2, "m", "", "", ""},
+    {153, "lineId", "线号", "SeismicHorizon2D.lineId", "Line", Shape::Text, Requirement::Optional, -1, -1, "", "", "", ""},
+    {154, "traceNumber", "CDP号", "SeismicHorizonPoint.traceNumber", "Trace", Shape::Text, Requirement::Optional, -1, -1, "", "", "", ""},
+    {155, "lineName", "测线名", "SeismicHorizon2D.lineName", "Line_Name", Shape::Text, Requirement::Optional, -1, -1, "", "", "", ""},
+    {156, "crosslineNumber", "联络测线", "SeismicHorizonPoint.crosslineNumber", "Xline", Shape::Number, Requirement::Optional, -1, -1, "", "", "", ""},
+    {157, "inlineNumber", "主测线", "SeismicHorizonPoint.inlineNumber", "Inline", Shape::Number, Requirement::Optional, -1, -1, "", "", "", ""},
+    {158, "y", "Y坐标", "SeismicHorizonPoint.y", "Y", Shape::Number, Requirement::Optional, -1, -1, "m", "已确认 EPSG / WKT", "", ""},
+    {159, "x", "X坐标", "SeismicHorizonPoint.x", "X", Shape::Number, Requirement::Optional, -1, -1, "m", "已确认 EPSG / WKT", "", ""},
+    // 断层_深度域_3D  (V2 160–169)
+    {160, "faultName", "断层名", "SeismicFault.faultName", "Fault_Name", Shape::Text, Requirement::Optional, -1, -1, "", "", "", ""},
+    {161, "stickIndex", "断层棒标记", "SeismicFault.faultIndex", "Index", Shape::Integer, Requirement::Required, -1, -1, "", "", "", ""},
+    {162, "longitude", "经度", "SeismicFaultPoint.longitude", "Longitude", Shape::Number, Requirement::Required, -1, 6, "°", "已确认 EPSG / WKT", "", ""},
+    {163, "latitude", "纬度", "SeismicFaultPoint.latitude", "Latitude", Shape::Number, Requirement::Required, -1, 6, "°", "已确认 EPSG / WKT", "", ""},
+    {164, "depth", "深度域Z值", "SeismicFaultPoint.zDepth", "Z", Shape::Number, Requirement::Required, -1, 2, "m", "", "", ""},
+    {165, "inlineNumber", "主测线", "SeismicFaultPoint.inlineNumber", "Inline", Shape::Text, Requirement::Optional, -1, -1, "", "", "", ""},
+    {166, "crosslineNumber", "联络测线", "SeismicFaultPoint.crosslineNumber", "Crossline", Shape::Text, Requirement::Optional, -1, -1, "", "", "", ""},
+    {167, "surveyName", "测网名称", "SeismicFault.surveyName", "Survey_Name", Shape::Text, Requirement::Optional, -1, -1, "", "", "", ""},
+    {168, "x", "X坐标", "SeismicFaultPoint.x", "X", Shape::Number, Requirement::Optional, -1, -1, "m", "已确认 EPSG / WKT", "", ""},
+    {169, "y", "Y坐标", "SeismicFaultPoint.y", "Y", Shape::Number, Requirement::Optional, -1, -1, "m", "已确认 EPSG / WKT", "", ""},
+    // 断层_深度域_2D  (V2 170–181)
+    {170, "longitude", "经度", "SeismicFaultPoint.longitude", "Longitude", Shape::Number, Requirement::Required, -1, 6, "°", "已确认 EPSG / WKT", "", ""},
+    {171, "latitude", "纬度", "SeismicFaultPoint.latitude", "Latitude", Shape::Number, Requirement::Required, -1, 6, "°", "已确认 EPSG / WKT", "", ""},
+    {172, "depth", "深度域Z值", "SeismicFaultPoint.zDepth", "Z", Shape::Number, Requirement::Required, -1, 2, "m", "", "", ""},
+    {173, "lineId", "线号", "SeismicFault2D.lineId", "Line", Shape::Text, Requirement::Optional, -1, -1, "", "", "", ""},
+    {174, "traceNumber", "CDP号", "SeismicFaultPoint.traceNumber", "Trace", Shape::Text, Requirement::Optional, -1, -1, "", "", "", ""},
+    {175, "faultName", "断层名", "SeismicFault.faultName", "Fault_Name", Shape::Text, Requirement::Optional, -1, -1, "", "", "", ""},
+    {176, "stickIndex", "断层棒标记", "SeismicFault.faultIndex", "Index", Shape::Integer, Requirement::Required, -1, -1, "", "", "", ""},
+    {177, "lineName", "测线名", "SeismicFault2D.lineName", "Line_Name", Shape::Text, Requirement::Optional, -1, -1, "", "", "", ""},
+    {178, "inlineNumber", "主测线", "SeismicFaultPoint.inlineNumber", "Inline", Shape::Number, Requirement::Optional, -1, -1, "", "", "", ""},
+    {179, "crosslineNumber", "联络测线", "SeismicFaultPoint.crosslineNumber", "Crossline", Shape::Number, Requirement::Optional, -1, -1, "", "", "", ""},
+    {180, "x", "X坐标", "SeismicFaultPoint.x", "X", Shape::Number, Requirement::Optional, -1, -1, "m", "已确认 EPSG / WKT", "", ""},
+    {181, "y", "Y坐标", "SeismicFaultPoint.y", "Y", Shape::Number, Requirement::Optional, -1, -1, "m", "已确认 EPSG / WKT", "", ""},
+    // 地震子波  (V2 182–199)
+    {182, "waveletName", "子波名称", "SeismicWavelet.waveletName", "Wavelet_Name", Shape::Text, Requirement::Required, 100, 0, "", "", "", ""},
+    {183, "waveletType", "子波类型", "SeismicWavelet.waveletType", "Wavelet_Type", Shape::Text, Requirement::Optional, 50, 0, "", "", "", ""},
+    {184, "phaseType", "相位类型", "SeismicWavelet.phaseType", "Phase_Type", Shape::Text, Requirement::Optional, 50, 0, "", "", "", ""},
+    {185, "polarity", "极性", "SeismicWavelet.polarity", "Polarity", Shape::Text, Requirement::Optional, 50, 0, "", "", "", ""},
+    {186, "description", "子波描述", "SeismicWavelet.description", "Desc", Shape::Text, Requirement::Optional, 500, 0, "", "", "", ""},
+    {187, "dataSource", "数据来源", "SeismicWavelet.dataSource", "Data_Source", Shape::Text, Requirement::Optional, 50, 0, "", "", "", ""},
+    {188, "mainFrequency", "主频", "SeismicWavelet.mainFrequency", "Main_Frequency", Shape::Number, Requirement::Optional, 8, 2, "Hz", "", "", ""},
+    {189, "bandwidthLow", "频带下限", "SeismicWavelet.bandwidthLow", "Bandwidth_Low", Shape::Number, Requirement::Optional, 8, 2, "Hz", "", "", ""},
+    {190, "bandwidthHigh", "频带上限", "SeismicWavelet.bandwidthHigh", "Bandwidth_High", Shape::Number, Requirement::Optional, 8, 2, "Hz", "", "", ""},
+    {191, "phaseAngle", "常相位角", "SeismicWavelet.phaseAngle", "Phase_Angle", Shape::Number, Requirement::Optional, 8, 2, "°", "", "", ""},
+    {192, "sampleRate", "采样率", "SeismicWavelet.sampleRate", "Sample_Rate", Shape::Integer, Requirement::Required, 2, 0, "ms", "", "", ""},
+    {193, "waveletLength", "子波长度", "SeismicWavelet.waveletLength", "Wavelet_Length", Shape::Integer, Requirement::Required, 5, 0, "", "", "", ""},
+    {194, "amplitudeValues", "波形数组", "SeismicWavelet.amplitudeValues", "Vec_Value", Shape::Text, Requirement::Required, 2000, 0, "", "", "", ""},
+    {195, "surveyName", "地震工区", "SeismicWavelet.surveyName", "Survey_Name", Shape::Text, Requirement::Optional, 50, 0, "", "", "", ""},
+    {196, "inlineNumber", "主测线号", "SeismicWavelet.inlineNumber", "InLine_no", Shape::Integer, Requirement::Optional, 5, 0, "", "", "", ""},
+    {197, "crosslineNumber", "联络测线号", "SeismicWavelet.crosslineNumber", "CrossLine_No", Shape::Integer, Requirement::Optional, 5, 0, "", "", "", ""},
+    {198, "cdpNumber", "CDP 号", "SeismicWavelet.cdpNumber", "CDP_No", Shape::Integer, Requirement::Optional, 5, 0, "", "", "", ""},
+    {199, "wellName", "井号", "SeismicWavelet.wellName", "Welborel_No", Shape::Text, Requirement::Optional, 50, 0, "", "", "", ""},
+    // 地震数据体_3D  (V2 200–205)
+    {200, "originalFile", "原始地震体文件", "SeismicVolume.dataFile", "—（文件）", Shape::File, Requirement::Required, -1, -1, "", "", "待确认", ""},
+    {201, "volumeName", "地震体名称", "SeismicVolume.volumeName", "待确认", Shape::Text, Requirement::Required, -1, -1, "", "", "", ""},
+    {202, "geometry", "测线范围与道数", "SeismicGeometry", "—（SEG-Y 道头）", Shape::Structure, Requirement::Conditional, -1, -1, "", "", "", ""},
+    {203, "sampling", "首样时间及采样间隔", "SeismicSampling.firstTime / sampleInterval", "—（SEG-Y 文件头／道头）", Shape::Number, Requirement::Conditional, -1, -1, "ms / s", "", "", ""},
+    {204, "timeConvention", "时间类型与时间零点", "SeismicSampling.timeType / timeReference", "待确认", Shape::Structure, Requirement::Conditional, -1, -1, "", "", "", ""},
+    {205, "amplitudes", "振幅数组", "readSeismicTrace / readSeismicLine / readSeismicTimeSlice", "—（SEG-Y 文件体）", Shape::FloatArray, Requirement::Conditional, -1, -1, "随文件", "", "", ""},
+    // 单井相  (V2 206–212)
+    {206, "wellName", "井名", "WellInfo.wellName", "Well_Name", Shape::Text, Requirement::Required, -1, -1, "", "", "待确认", ""},
+    {207, "topMeasuredDepth", "井段顶深", "GeologicalInterval.topDepth", "Top_MD", Shape::Number, Requirement::Required, -1, -1, "m / ft", "", "", ""},
+    {208, "bottomMeasuredDepth", "井段底深", "GeologicalInterval.bottomDepth", "Bottom_MD", Shape::Number, Requirement::Required, -1, -1, "m / ft", "", "", ""},
+    {209, "faciesName", "沉积相 / 相名称", "GeologicalInterval.faciesType", "Facies_Name", Shape::Text, Requirement::Required, -1, -1, "", "", "", ""},
+    {210, "faciesCode", "相代码", "GeologicalInterval.properties（建议）", "Facies_Code", Shape::Text, Requirement::Conditional, -1, -1, "", "", "", ""},
+    {211, "description", "相描述", "GeologicalInterval.properties（建议）", "Description", Shape::Text, Requirement::Optional, -1, -1, "", "", "", ""},
+    {212, "schemeRevision", "成果与地层方案绑定", "SubIntervalResultBinding.schemeRevision / assetRef", "待确认", Shape::Text, Requirement::Conditional, -1, -1, "", "", "", ""},
+    // 沉积相  (V2 213–217)
+    {213, "strataNames", "图件关联层位", "GeologicalMap.stratigraphicNames", "Strata_Name", Shape::TextArray, Requirement::Conditional, -1, -1, "", "", "油气田_沉积相", "YQT_CWCJXFXYJJL_Strata_Name"},
+    {214, "faciesName", "相带相名称", "", "Facies_Name", Shape::Text, Requirement::Pending, -1, -1, "", "", "", "YQT_CWCJXFXYJJL_Facies_Name"},
+    {215, "boundaryCoordinates", "相带边界坐标", "", "Longitude / Latitude", Shape::Geometry, Requirement::Pending, -1, -1, "", "已确认 EPSG / WKT", "", ""},
+    {216, "boundaryGroup", "边界分组标记", "", "Index", Shape::TextOrInteger, Requirement::Pending, -1, -1, "", "", "", "YQT_CWCJXFXYJJL_Sign_NO"},
+    {217, "mapAssets", "图件及配准文件", "GeologicalMap.imagePath / georeferenceFile", "待确认", Shape::File, Requirement::Optional, -1, -1, "", "配准文件声明", "", ""},
+    // 单井相证据表  (V2 218–224)
+    {218, "wellName", "井号", "", "Well_Name", Shape::Text, Requirement::Required, -1, -1, "", "", "", ""},
+    {219, "topMeasuredDepth", "顶深", "", "Top_MD", Shape::Number, Requirement::Required, -1, 2, "m", "", "", ""},
+    {220, "bottomMeasuredDepth", "底深", "", "Bottom_MD", Shape::Number, Requirement::Required, -1, 2, "m", "", "", ""},
+    {221, "evidenceType", "证据类型（岩心 / 井壁取心、岩屑录井、测井相、气测、成像测井、地震）", "FaciesEvidence.evidenceType", "—（需扩展）", Shape::Enumeration, Requirement::Required, 64, -1, "", "", "", ""},
+    {222, "evidenceCode", "证据编号（壁心编号、岩心回次号、成像测井段号、录井照片编号）", "FaciesEvidence.evidenceCode", "—（需扩展）", Shape::Text, Requirement::Conditional, 64, -1, "", "", "", ""},
+    {223, "description", "证据描述（层理类型、粒序、冲刷构造、生物扰动、化石、结核、含油性、测井曲线形态（钟形、漏斗形、箱形、指状）", "FaciesEvidence.evidenceDescription", "—（需扩展）", Shape::Text, Requirement::Required, 1000, -1, "", "", "", ""},
+    {224, "logFaciesTag", "测井相标识（GR 形态、RT 形态、齿化特征）", "FaciesEvidence.logFaciesTag", "—（需扩展）", Shape::Text, Requirement::Conditional, 128, -1, "", "", "", ""},
+    // 层位网格_时间域  (V2 225–233, zmap+grid)
+    {225, "sourceFile", "层位网格原文件（时间域）", "HorizonGrid.sourceFile", "—（zmap+grid 文件）", Shape::File, Requirement::Required, -1, -1, "", "", "", ""},
+    {226, "comments", "注释信息", "HorizonGrid.comments", "—（zmap+grid 注释行）", Shape::Text, Requirement::Optional, -1, -1, "", "", "", ""},
+    {227, "headerLine1", "文件头标识与每行节点数", "HorizonGrid.headerType / nodesPerLine", "—（zmap+grid 文件头第1行）", Shape::Structure, Requirement::Required, -1, -1, "", "", "", ""},
+    {228, "headerLine2", "字段宽度与缺失值定义", "HorizonGrid.fieldWidth / nullValue / nullText / decimalPlaces / startColumn", "—（zmap+grid 文件头第2行）", Shape::Structure, Requirement::Required, -1, -1, "", "", "", ""},
+    {229, "gridSize", "网格行列数", "HorizonGrid.rowCount / colCount", "—（zmap+grid 文件头第3行）", Shape::IntegerArray, Requirement::Required, -1, -1, "", "", "", ""},
+    {230, "gridExtent", "网格平面范围（X/Y 最小最大值）", "HorizonGrid.xMin / xMax / yMin / yMax", "—（zmap+grid 文件头第3行）", Shape::NumberArray, Requirement::Required, -1, -1, "m", "已确认 EPSG / WKT", "", ""},
+    {231, "gridSpacing", "旋转角度与网格增量", "HorizonGrid.rotationAngle / dx / dy", "—（zmap+grid 文件头第4行）", Shape::Structure, Requirement::Required, -1, -1, "° / m", "", "", ""},
+    {232, "dataStartMarker", "数据体起始标记", "HorizonGrid.dataStartMarker", "—（zmap+grid 数据体第1行）", Shape::Text, Requirement::Required, -1, -1, "", "", "", ""},
+    {233, "zTimeValues", "网格节点时间值数组（TWT）", "HorizonGrid.zTimeValues", "—（zmap+grid 数据体）", Shape::NumberArray, Requirement::Required, -1, 2, "ms", "", "", ""},
+    // 层位网格_深度域  (V2 234–242, zmap+grid)
+    {234, "sourceFile", "层位网格原文件（深度域）", "HorizonGrid.sourceFile", "—（zmap+grid 文件）", Shape::File, Requirement::Required, -1, -1, "", "", "", ""},
+    {235, "comments", "注释信息", "HorizonGrid.comments", "—（zmap+grid 注释行）", Shape::Text, Requirement::Optional, -1, -1, "", "", "", ""},
+    {236, "headerLine1", "文件头标识与每行节点数", "HorizonGrid.headerType / nodesPerLine", "—（zmap+grid 文件头第1行）", Shape::Structure, Requirement::Required, -1, -1, "", "", "", ""},
+    {237, "headerLine2", "字段宽度与缺失值定义", "HorizonGrid.fieldWidth / nullValue / nullText / decimalPlaces / startColumn", "—（zmap+grid 文件头第2行）", Shape::Structure, Requirement::Required, -1, -1, "", "", "", ""},
+    {238, "gridSize", "网格行列数", "HorizonGrid.rowCount / colCount", "—（zmap+grid 文件头第3行）", Shape::IntegerArray, Requirement::Required, -1, -1, "", "", "", ""},
+    {239, "gridExtent", "网格平面范围（X/Y 最小最大值）", "HorizonGrid.xMin / xMax / yMin / yMax", "—（zmap+grid 文件头第3行）", Shape::NumberArray, Requirement::Required, -1, -1, "m", "已确认 EPSG / WKT", "", ""},
+    {240, "gridSpacing", "旋转角度与网格增量", "HorizonGrid.rotationAngle / dx / dy", "—（zmap+grid 文件头第4行）", Shape::Structure, Requirement::Required, -1, -1, "° / m", "", "", ""},
+    {241, "dataStartMarker", "数据体起始标记", "HorizonGrid.dataStartMarker", "—（zmap+grid 数据体第1行）", Shape::Text, Requirement::Required, -1, -1, "", "", "", ""},
+    {242, "zDepthValues", "网格节点深度值数组（Depth）", "HorizonGrid.zDepthValues", "—（zmap+grid 数据体）", Shape::NumberArray, Requirement::Required, -1, 2, "m", "", "", ""},
+    // 交换对象与资源绑定  (V2 243–250)
+    {243, "standardObject", "标准对象与对象类型", "宿主绑定 ↔ 工区内对象 ID", "bo / bot", Shape::Structure, Requirement::Required, -1, -1, "", "", "", ""},
+    {244, "datasetId", "运行时数据集 ID", "宿主数据集映射", "typeId", Shape::Text, Requirement::Required, -1, -1, "", "", "", ""},
+    {245, "resourceId", "远端资源身份", "宿主交换记录 ↔ sourceId", "resourceId", Shape::Text, Requirement::Required, -1, -1, "", "", "", ""},
+    {246, "fileAndLogIds", "文件与状态日志", "宿主交换记录", "fileId / logId", Shape::Text, Requirement::Required, -1, -1, "", "", "", ""},
+    {247, "batchIds", "上传包／推送批次", "宿主交换记录", "packageId / pushDataBachId", Shape::Text, Requirement::Conditional, -1, -1, "", "", "", ""},
+    {248, "sourceFingerprint", "原件指纹和来源 ID", "SourceIndexEntry.sha256 / id", "—（本地）", Shape::Text, Requirement::Conditional, -1, -1, "", "", "", ""},
+    {249, "importStatus", "本地导入状态", "ParsedFile.status / ParseIssue", "—（本地）", Shape::Enumeration, Requirement::Required, -1, -1, "", "", "", ""},
+    {250, "resultVersion", "平台及本地成果版本", "CatalogVersion / SubIntervalResultBinding", "待确认", Shape::Structure, Requirement::Conditional, -1, -1, "", "", "", ""},
 };
 
 // A02 井头信息; field names are in column C.
@@ -691,12 +778,12 @@ constexpr VdbStandardField kTimeHorizon3DStandard[] = {
     {11, "Y", "double", "", -1, "", 140},
 };
 
-// A02 解释层位_深度域_3D; field names are in column C.
+// A02 解释层位_深度域_3D; V2 补全版明确 Z 单位为 m（2 位小数）。
 constexpr VdbStandardField kDepthHorizon3DStandard[] = {
     {3, "Strata_Name", "string", "", -1, "", 0},
     {4, "Longitude", "double", "°", 6, "必填", 0},
     {5, "Latitude", "double", "°", 6, "必填", 0},
-    {6, "Z", "double", "ms", 2, "必填", 142},
+    {6, "Z", "double", "m", 2, "必填", 142},
     {7, "Inline", "string", "", -1, "", 0},
     {8, "Crossline", "string", "", -1, "", 0},
     {9, "Survey_Name", "string", "", -1, "", 0},
@@ -719,24 +806,91 @@ constexpr VdbStandardField kTimeHorizon2DStandard[] = {
     {13, "Y", "double", "", -1, "", 148},
 };
 
+// V2 解释层位_深度域_2D (VDB_316) — 注意字段名为 Xline（非 Crossline）。
+constexpr VdbStandardField kDepthHorizon2DStandard[] = {
+    {3, "Strata_Name", "string", "", -1, "", 149},
+    {4, "Longitude", "double", "°", 6, "必填", 150},
+    {5, "Latitude", "double", "°", 6, "必填", 151},
+    {6, "Z", "double", "m", 2, "必填", 152},
+    {7, "Line", "string", "", -1, "", 153},
+    {8, "Trace", "string", "", -1, "", 154},
+    {9, "Line_Name", "string", "", -1, "", 155},
+    {10, "Xline", "double", "", -1, "", 156},
+    {11, "Inline", "double", "", -1, "", 157},
+    {12, "Y", "double", "m", -1, "", 158},
+    {13, "X", "double", "m", -1, "", 159},
+};
+
+// V2 断层_深度域_3D (VDB_302) — Index 为正整数。
+constexpr VdbStandardField kDepthFault3DStandard[] = {
+    {3, "Fault_Name", "string", "", -1, "", 160},
+    {4, "Index", "int", "", -1, "必填", 161},
+    {5, "Longitude", "double", "°", 6, "必填", 162},
+    {6, "Latitude", "double", "°", 6, "必填", 163},
+    {7, "Z", "double", "m", 2, "必填", 164},
+    {8, "Inline", "string", "", -1, "", 165},
+    {9, "Crossline", "string", "", -1, "", 166},
+    {10, "Survey_Name", "string", "", -1, "", 167},
+    {11, "X", "double", "m", -1, "", 168},
+    {12, "Y", "double", "m", -1, "", 169},
+};
+
+// V2 断层_深度域_2D (VDB_304) — Index 为正整数。
+constexpr VdbStandardField kDepthFault2DStandard[] = {
+    {3, "Longitude", "double", "°", 6, "必填", 170},
+    {4, "Latitude", "double", "°", 6, "必填", 171},
+    {5, "Z", "double", "m", 2, "必填", 172},
+    {6, "Line", "string", "", -1, "", 173},
+    {7, "Trace", "string", "", -1, "", 174},
+    {8, "Fault_Name", "string", "", -1, "", 175},
+    {9, "Index", "int", "", -1, "必填", 176},
+    {10, "Line_Name", "string", "", -1, "", 177},
+    {11, "Inline", "double", "", -1, "", 178},
+    {12, "Crossline", "double", "", -1, "", 179},
+    {13, "X", "double", "m", -1, "", 180},
+    {14, "Y", "double", "m", -1, "", 181},
+};
+
+// V2 地震子波 (VDB_2268) — 严格保留 VDB 标准表原文拼写 Welborel_No。
+constexpr VdbStandardField kSeismicWaveletStandard[] = {
+    {3, "Wavelet_Name", "string", "", -1, "必填", 182},
+    {4, "Wavelet_Type", "string", "", -1, "", 183},
+    {5, "Phase_Type", "string", "", -1, "", 184},
+    {6, "Polarity", "string", "", -1, "", 185},
+    {7, "Desc", "string", "", -1, "", 186},
+    {8, "Data_Source", "string", "", -1, "", 187},
+    {9, "Main_Frequency", "double", "Hz", 2, "", 188},
+    {10, "Bandwidth_Low", "double", "Hz", 2, "", 189},
+    {11, "Bandwidth_High", "double", "Hz", 2, "", 190},
+    {12, "Phase_Angle", "double", "°", 2, "", 191},
+    {13, "Sample_Rate", "int", "ms", 0, "必填", 192},
+    {14, "Wavelet_Length", "int", "", 0, "必填", 193},
+    {15, "Vec_Value", "string", "", 0, "必填", 194},
+    {16, "Survey_Name", "string", "", -1, "", 195},
+    {17, "InLine_no", "int", "", 0, "", 196},
+    {18, "CrossLine_No", "int", "", 0, "", 197},
+    {19, "CDP_No", "int", "", 0, "", 198},
+    {20, "Welborel_No", "string", "", -1, "", 199},
+};
+
 // A02 单井相; field names are in column C.
 constexpr VdbStandardField kWellFaciesStandard[] = {
-    {3, "Well_Name", "string", "", -1, "必填", 155},
+    {3, "Well_Name", "string", "", -1, "必填", 206},
     {4, "Wellbore_Name", "string", "", -1, "", 0},
-    {5, "Top_MD", "double", "m", 2, "必填", 156},
-    {6, "Bottom_MD", "double", "m", 2, "必填", 157},
-    {7, "Facies_Name", "string", "", -1, "必填", 158},
-    {8, "Facies_Code", "", "", -1, "", 159},
-    {9, "Description", "", "", -1, "", 160},
+    {5, "Top_MD", "double", "m", 2, "必填", 207},
+    {6, "Bottom_MD", "double", "m", 2, "必填", 208},
+    {7, "Facies_Name", "string", "", -1, "必填", 209},
+    {8, "Facies_Code", "", "", -1, "", 210},
+    {9, "Description", "", "", -1, "", 211},
 };
 
 // A02 沉积相; field names are in column C.
 constexpr VdbStandardField kSedimentaryFaciesStandard[] = {
-    {3, "Strata_Name", "string", "", -1, "", 162},
-    {4, "Longitude", "double", "°", 6, "必填", 164},
-    {5, "Latitude", "double", "°", 6, "必填", 164},
-    {6, "Facies_Name", "string", "", -1, "", 163},
-    {7, "Index", "int", "", -1, "必填", 165},
+    {3, "Strata_Name", "string", "", -1, "", 213},
+    {4, "Longitude", "double", "°", 6, "必填", 215},
+    {5, "Latitude", "double", "°", 6, "必填", 215},
+    {6, "Facies_Name", "string", "", -1, "", 214},
+    {7, "Index", "int", "", -1, "必填", 216},
 };
 constexpr std::span<const VdbStandardField> kStandardByDataset[] = {
     kWellHeadStandard,
@@ -759,10 +913,16 @@ constexpr std::span<const VdbStandardField> kStandardByDataset[] = {
     kTimeHorizon3DStandard,
     kDepthHorizon3DStandard,
     kTimeHorizon2DStandard,
+    kDepthHorizon2DStandard,
+    kDepthFault3DStandard,
+    kDepthFault2DStandard,
+    kSeismicWaveletStandard,
     {}, // 地震数据体_3D
     kWellFaciesStandard,
     kSedimentaryFaciesStandard,
     {}, // 单井相证据表
+    {}, // 层位网格_时间域 (zmap+grid)
+    {}, // 层位网格_深度域 (zmap+grid)
     {}, // 交换对象与资源绑定
 };
 
@@ -778,9 +938,9 @@ constexpr bool validCatalogRows() {
         }
         nextRow = dataset.lastProjectRow + 1;
     }
-    return nextRow == 182;
+    return nextRow == 251;
 }
-static_assert(std::size(kFields) == 178 && std::size(kDatasets) == 25);
+static_assert(std::size(kFields) == 247 && std::size(kDatasets) == 31);
 static_assert(std::size(kStandardByDataset) == std::size(kDatasets));
 static_assert(validCatalogRows());
 
@@ -883,8 +1043,6 @@ VdbDirectionDecision vdbFieldDirection(int projectRow, VdbDirection direction) {
         return {decision.declaredFormat, Status::FieldPending};
     if (decision.declaredFormat != Format::Json)
         return {decision.declaredFormat, Status::OriginalFileMember};
-    // A01!S142 says m; A02 解释层位_深度域_3D!F6 says ms.
-    if (projectRow == 142) return {decision.declaredFormat, Status::ValueRuleRequired};
 
     for (const auto& standard : vdbStandardFields(*group)) {
         if (standard.projectRow != projectRow) continue;
