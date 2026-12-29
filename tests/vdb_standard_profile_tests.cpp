@@ -202,12 +202,12 @@ void numericStringsAndNullSentinelsFollowV28Contract() {
     {
         QFile f(validPath);
         demand(f.open(QIODevice::WriteOnly | QIODevice::Truncate),"Cannot write V2.8 fixture");
-        f.write(R"([{"Well_Name":"W-V28","X":"303512.5","Y":"4123456.25","KB":"-999.25","Drilled_MD":-9999}])");
+        f.write(R"([{"Well_Name":"W-V28","Longitude":"117.015","Latitude":"30.014","X":"303512.5","Y":"4123456.25","KB":"-999.25","Drilled_MD":-9999}])");
     }
     VdbDecodedFile decoded;
     std::string error;
-    demand(decodeVdbFile(profile,VdbFileFormat::Json,validPath.toStdString(),decoded,error),
-           "V2.8 numeric strings were rejected: " + error);
+    const bool v28Loaded = decodeVdbFile(profile,VdbFileFormat::Json,validPath.toStdString(),decoded,error);
+    demand(v28Loaded,"V2.8 numeric strings were rejected: " + error);
     demand(decoded.model.wells.size() == 1,"Expected one projected well");
     const auto& info = decoded.model.wells.front().wellInfo;
     demand(info.headerDetails.has_value(),"Expected projected header details");
@@ -220,11 +220,11 @@ void numericStringsAndNullSentinelsFollowV28Contract() {
     {
         QFile f(badPath);
         demand(f.open(QIODevice::WriteOnly | QIODevice::Truncate),"Cannot write invalid numeric fixture");
-        f.write(R"([{"Well_Name":"W-BAD","X":"not-a-number"}])");
+        f.write(R"([{"Well_Name":"W-BAD","Longitude":117.015,"Latitude":30.014,"X":"not-a-number"}])");
     }
     VdbDecodedFile badDecoded;
-    demand(!decodeVdbFile(profile,VdbFileFormat::Json,badPath.toStdString(),badDecoded,error),
-           "Non-numeric string was unexpectedly accepted");
+    const bool badLoaded = decodeVdbFile(profile,VdbFileFormat::Json,badPath.toStdString(),badDecoded,error);
+    demand(!badLoaded,"Non-numeric string was unexpectedly accepted");
     demand(error.find("VdbFieldType: X") != std::string::npos,"Unexpected error: " + error);
 }
 }
