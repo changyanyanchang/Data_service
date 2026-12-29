@@ -8,14 +8,15 @@ namespace paleo::data {
 
 // Version of the offline mapping. A site registration and a verified codec are
 // additional requirements for exchanging data; neither is part of this table.
-inline constexpr std::string_view VdbFieldCatalogVersion = "A01-V1.a192a88d7f1d+A02-V2.3.2b343ee83f02/1";
+inline constexpr std::string_view VdbFieldCatalogVersion = "A01-V2.247rows+A02-V2.3/2";
 
 enum class VdbDirection { Download, ScenePush, Upload };
-enum class VdbFileFormat { Unspecified, Json, Las, SegY, OriginalLas, OriginalSegY };
+enum class VdbFileFormat { Unspecified, Json, Las, SegY, OriginalLas, OriginalSegY, ZmapGrid, OriginalZmapGrid };
 enum class VdbRequirement { Unspecified, Required, Conditional, Optional, Pending };
 enum class VdbValueShape {
     Text, Number, Integer, Date, Enumeration, Structure, Geometry, File,
-    NumberArray, FloatArray, TextArray, Extension, IdOrText, TextOrInteger
+    NumberArray, FloatArray, TextArray, Extension, IdOrText, TextOrInteger,
+    IntegerArray
 };
 
 struct VdbDatasetDefinition {
@@ -92,7 +93,7 @@ const VdbDatasetDefinition* vdbDatasetByKey(std::string_view key);
 const VdbDatasetDefinition* vdbDatasetForProjectRow(int projectRow);
 std::span<const VdbFieldDefinition> vdbFields(const VdbDatasetDefinition& dataset);
 const VdbFieldDefinition* vdbFieldByProjectRow(int projectRow);
-// Includes A02 fields outside this project's 178 rows, for required-field checks.
+// Includes A02 fields outside this project's 247 rows, for required-field checks.
 std::span<const VdbStandardField> vdbStandardFields(const VdbDatasetDefinition& dataset);
 const VdbStandardField* vdbStandardFieldByCode(const VdbDatasetDefinition& dataset,
                                                std::string_view code);

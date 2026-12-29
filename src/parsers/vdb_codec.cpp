@@ -180,11 +180,31 @@ void checkValue(const VdbDatasetDefinition& group, const VdbStandardField& field
         if (label != "界" && label != "系" && label != "统" && label != "组" && label != "段" && label != "亚段")
             reject("VdbFieldEnum: STRATA_LEVEL");
     }
-    if (field.code == "Index" && (group.typeCode == "VDB_301" || group.typeCode == "VDB_303" ||
+    if (field.code == "Index" && (group.typeCode == "VDB_301" || group.typeCode == "VDB_302" ||
+                                 group.typeCode == "VDB_303" || group.typeCode == "VDB_304" ||
                                  group.typeCode == "VDB_308") && value.isDouble()) {
         const auto index = decimal(token);
         if (index.digits.front() == '-' || index.digits == "0" || index.exponent < 0)
             reject("VdbFieldRange: Index");
+    }
+    if (group.typeCode == "VDB_2268") {
+        if (const auto* pf = vdbFieldByProjectRow(field.projectRow); pf && pf->maxLength > 0 && value.isString()) {
+            if (value.toString().size() > pf->maxLength)
+                reject("VdbFieldLength: " + std::string(field.code));
+        }
+        if (field.code == "Sample_Rate" && value.isDouble() && token.find_first_of(".eE") == token.npos) {
+            const double sr = value.toDouble();
+            if (sr != 1.0 && sr != 2.0 && sr != 4.0) reject("VdbFieldEnum: Sample_Rate");
+        }
+        if (field.code == "Vec_Value" && value.isString()) {
+            QJsonParseError err;
+            const auto doc = QJsonDocument::fromJson(value.toString().toUtf8(), &err);
+            if (err.error != QJsonParseError::NoError || !doc.isArray() || doc.array().isEmpty())
+                reject("VdbFieldFormat: Vec_Value");
+            for (const auto& elem : doc.array()) {
+                if (!elem.isDouble()) reject("VdbFieldFormat: Vec_Value");
+            }
+        }
     }
     if (type == "date") {
         if (profile.datePattern.empty()) reject("VdbDateFormatUnconfirmed: " + std::string(field.code));
@@ -333,6 +353,19 @@ VdbRecord readRecord(Cursor& cursor, const VdbDatasetDefinition& group, const Vd
         cursor.expect('}');
     }
     completeFields(record, group);
+    if (group.typeCode == "VDB_2268") {
+        const auto* lenProp = propertyOf(record, "Wavelet_Length");
+        const auto* vecProp = propertyOf(record, "Vec_Value");
+        if (lenProp && vecProp) {
+            const auto lenVal = scalar(lenProp->valueJson);
+            const auto vecVal = scalar(vecProp->valueJson);
+            if (lenVal.isDouble() && vecVal.isString()) {
+                const auto doc = QJsonDocument::fromJson(vecVal.toString().toUtf8());
+                if (!doc.isArray() || doc.array().size() != static_cast<int>(lenVal.toDouble()))
+                    reject("VdbWaveletLengthMismatch");
+            }
+        }
+    }
     for (const auto code : missing) {
         auto* p = propertyOf(record, code);
         if (!p || !present(scalar(p->valueJson))) reject("VdbMissingField: " + std::string(code));
@@ -417,6 +450,15 @@ bool decodeVdbFile(const VdbCodecProfile& profile, Format declaredFormat, const 
             staged.model.status = "parsed";
             decodeJson(file,profile,group,staged,cancelled);
             detail::projectVdbRecords(group,staged,cancelled);
+        } else if (declaredFormat == Format::ZmapGrid) {
+            file.close();
+            VdbZmapGrid grid;
+            std::string zerr;
+            if (!parseVdbZmapGridFile(group.typeCode, path, grid, zerr, cancelled))
+                reject(zerr);
+            staged.model.path = path;
+            staged.model.kind = "vdb-zmap-grid";
+            staged.model.status = "parsed";
         } else {
             if (declaredFormat == Format::Las) {
                 if (!profile.maxLasBytes || static_cast<std::uint64_t>(file.size()) > profile.maxLasBytes)
