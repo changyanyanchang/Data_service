@@ -3,6 +3,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <charconv>
+#include <cmath>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -27,9 +28,25 @@ public:
         const auto found = values_.find(key);
         return found != values_.end() ? found->second.toString().toUtf8().toStdString() : "";
     }
+    static bool isVdbNullSentinel(double v) {
+        return v == -99999.0 || v == -9999.0 || v == -999.25 || v == -999.0;
+    }
     double number(std::string_view key) const {
         const auto found = values_.find(key);
-        return found != values_.end() ? found->second.toDouble(Missing) : Missing;
+        if (found == values_.end()) return Missing;
+        double parsed = Missing;
+        if (found->second.isDouble()) {
+            parsed = found->second.toDouble(Missing);
+        } else if (found->second.isString()) {
+            const auto trimmed = found->second.toString().trimmed();
+            if (trimmed.isEmpty()) return Missing;
+            bool ok = false;
+            parsed = trimmed.toDouble(&ok);
+            if (!ok) return Missing;
+        } else {
+            return Missing;
+        }
+        return (!std::isfinite(parsed) || isVdbNullSentinel(parsed)) ? Missing : parsed;
     }
     std::string label(const VdbRecord& record, std::string_view key) const {
         for (const auto& property : record.properties)

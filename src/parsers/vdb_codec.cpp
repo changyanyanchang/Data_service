@@ -10,6 +10,7 @@
 #include <QTemporaryFile>
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <limits>
 #include <optional>
 #include <ranges>
@@ -169,12 +170,26 @@ std::set<std::string_view> requiredCodes(const VdbCodecProfile& profile, const V
     return required;
 }
 
+// 实测 VDB V2.8 服务端可能以十进制字符串回传数值字段（如 "303512.5"）：
+// 仅接受严格符合 JSON 数字语法且为有限双精度的字符串。
+std::optional<std::string> extractNumericToken(std::string_view token, const QJsonValue& value) {
+    if (value.isDouble()) return std::string(token);
+    if (!value.isString()) return std::nullopt;
+    const auto trimmed = text(value.toString().trimmed());
+    if (trimmed.empty() || !jsonNumber(trimmed)) return std::nullopt;
+    bool ok = false;
+    const double parsed = QString::fromStdString(trimmed).toDouble(&ok);
+    if (!ok || !std::isfinite(parsed)) return std::nullopt;
+    return trimmed;
+}
+
 void checkValue(const VdbDatasetDefinition& group, const VdbStandardField& field, std::string_view token, const QJsonValue& value,
                 const VdbCodecProfile& profile) {
     if (value.isNull()) return; // Presence/non-null is checked separately for each required field.
     const auto rule = vdbWireFieldRule(field);
     const auto type = rule.valueType;
     if (type.empty()) reject("VdbFieldTypeUnconfirmed: " + std::string(field.code));
+    const auto numToken = extractNumericToken(token, value);
     if (field.code == "STRATA_LEVEL" && group.typeCode == "VDB_3" && value.isString()) {
         const auto label = text(value.toString());
         if (label != "界" && label != "系" && label != "统" && label != "组" && label != "段" && label != "亚段")
@@ -182,8 +197,8 @@ void checkValue(const VdbDatasetDefinition& group, const VdbStandardField& field
     }
     if (field.code == "Index" && (group.typeCode == "VDB_301" || group.typeCode == "VDB_302" ||
                                  group.typeCode == "VDB_303" || group.typeCode == "VDB_304" ||
-                                 group.typeCode == "VDB_308") && value.isDouble()) {
-        const auto index = decimal(token);
+                                 group.typeCode == "VDB_308") && numToken) {
+        const auto index = decimal(*numToken);
         if (index.digits.front() == '-' || index.digits == "0" || index.exponent < 0)
             reject("VdbFieldRange: Index");
     }
@@ -214,10 +229,10 @@ void checkValue(const VdbDatasetDefinition& group, const VdbStandardField& field
         if (value.isString() && date.isValid() && date.toString(pattern) == dateText) return;
     } else if (type == "string" || type == "String") {
         if (value.isString()) return;
-    } else if (type == "int" && value.isDouble()) {
-        if (token.find_first_of(".eE") == token.npos) return;
-    } else if ((type == "double" || type == "decimal") && value.isDouble()) {
-        const auto exact = decimal(token);
+    } else if (type == "int" && numToken) {
+        if (numToken->find_first_of(".eE") == std::string::npos) return;
+    } else if ((type == "double" || type == "decimal") && numToken) {
+        const auto exact = decimal(*numToken);
         if (rule.decimals >= 0 && exact.exponent < -rule.decimals)
             reject("VdbFieldPrecision: " + std::string(field.code));
         return;
@@ -239,14 +254,17 @@ void setConverted(VdbRecord& record, const VdbDatasetDefinition& group, std::str
     else record.properties.push_back({vdbStandardFieldByCode(group, code)->projectRow, std::string(code), std::move(token)});
 }
 
-std::string_view numericToken(const VdbProperty* p) {
+std::string numericToken(const VdbProperty* p) {
     if (!p) return {};
     Cursor cursor(p->valueJson);
     const auto raw = cursor.token();
     const auto value = scalar(raw);
-    if (!cursor.done() || (!value.isNull() && !value.isDouble()))
+    if (!cursor.done())
         reject("VdbFieldType: " + p->wireCode);
-    return value.isNull() ? std::string_view() : raw;
+    if (value.isNull()) return {};
+    const auto numToken = extractNumericToken(raw, value);
+    if (!numToken) reject("VdbFieldType: " + p->wireCode);
+    return *numToken;
 }
 
 // MD/TVD and their thicknesses are fixed-point A02 quantities. Sum decimal

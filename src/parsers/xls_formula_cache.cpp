@@ -26,6 +26,7 @@ bool compoundStream(const QByteArray& file,QByteArray& workbook,QString& error) 
  const int shift=u16(file,30),miniShift=u16(file,32);
  if((shift!=9&&shift!=12)||miniShift!=6||u16(file,28)!=0xfffe)return fail("XLS 复合文档扇区格式无效");
  const int sectorSize=1<<shift,miniSize=1<<miniShift;
+ if(file.size()<sectorSize)return fail("XLS 复合文档扇区长度不足");
  const quint32 sectorCount=quint32(file.size()/sectorSize-1);
  auto sector=[&](quint32 id)->QByteArray {if(id>=sectorCount)return {};return file.mid(qsizetype(id+1)*sectorSize,sectorSize);};
  QVector<quint32> fatSectors;

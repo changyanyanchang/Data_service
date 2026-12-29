@@ -6,6 +6,7 @@
 #include <QTemporaryDir>
 #include <algorithm>
 #include <cstddef>
+#include <cmath>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -191,10 +192,46 @@ void datesFollowTheStandardPattern() {
     demand(error.find("VdbFieldType: Spud_Date") != std::string::npos,
            "A slashed date was rejected for another reason: " + error);
 }
+
+void numericStringsAndNullSentinelsFollowV28Contract() {
+    VdbCodecProfile profile;
+    demand(vdbStandardCodecProfile("VDB_1",profile),"No standard well header profile");
+    QTemporaryDir dir;
+    demand(dir.isValid(),"Temporary directory unavailable");
+    const QString validPath = dir.filePath(QStringLiteral("v28_numeric_strings.json"));
+    {
+        QFile f(validPath);
+        demand(f.open(QIODevice::WriteOnly | QIODevice::Truncate),"Cannot write V2.8 fixture");
+        f.write(R"([{"Well_Name":"W-V28","Longitude":"117.015","Latitude":"30.014","X":"303512.5","Y":"4123456.25","KB":"-999.25","Drilled_MD":-9999}])");
+    }
+    VdbDecodedFile decoded;
+    std::string error;
+    const bool v28Loaded = decodeVdbFile(profile,VdbFileFormat::Json,validPath.toStdString(),decoded,error);
+    demand(v28Loaded,"V2.8 numeric strings were rejected: " + error);
+    demand(decoded.model.wells.size() == 1,"Expected one projected well");
+    const auto& info = decoded.model.wells.front().wellInfo;
+    demand(info.headerDetails.has_value(),"Expected projected header details");
+    demand(info.headerDetails->projectedX == 303512.5 && info.headerDetails->projectedY == 4123456.25,
+           "Numeric strings were not projected to coordinates");
+    demand(std::isnan(info.headerDetails->kellyBushingElevation),"KB -999.25 sentinel was not filtered");
+    demand(std::isnan(info.totalDrilledDepth),"Drilled_MD -9999 sentinel was not filtered");
+
+    const QString badPath = dir.filePath(QStringLiteral("v28_bad_numeric_string.json"));
+    {
+        QFile f(badPath);
+        demand(f.open(QIODevice::WriteOnly | QIODevice::Truncate),"Cannot write invalid numeric fixture");
+        f.write(R"([{"Well_Name":"W-BAD","Longitude":117.015,"Latitude":30.014,"X":"not-a-number"}])");
+    }
+    VdbDecodedFile badDecoded;
+    const bool badLoaded = decodeVdbFile(profile,VdbFileFormat::Json,badPath.toStdString(),badDecoded,error);
+    demand(!badLoaded,"Non-numeric string was unexpectedly accepted");
+    demand(error.find("VdbFieldType: X") != std::string::npos,"Unexpected error: " + error);
+}
 }
 int main() {
     try {
-        standardProfiles(); trajectoriesAndTimeDepth(); requiredFields(); datesFollowTheStandardPattern(); return 0;
+        standardProfiles(); trajectoriesAndTimeDepth(); requiredFields(); datesFollowTheStandardPattern();
+        numericStringsAndNullSentinelsFollowV28Contract(); return 0;
     }
     catch (const std::exception& e) { std::cerr << e.what() << "\n"; return 1; }
 }

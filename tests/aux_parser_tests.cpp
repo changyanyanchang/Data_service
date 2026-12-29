@@ -10,6 +10,7 @@
 #include <QJsonObject>
 #include <QTemporaryDir>
 #include <QtEndian>
+#include <cstring>
 #include <iostream>
 #include <stdexcept>
 #include <cmath>
@@ -168,6 +169,22 @@ int main(int argc,char**argv) {
   ParseOptions confirmedWell;confirmedWell.wellNameOverride="XJ88-8-B1";
   const auto confirmedSamples=parseAuxiliaryFile(utf8(conflictSamples),confirmedWell,{});
   require(sampleCount(confirmedSamples)==2&&confirmedSamples.wells.front().wellInfo.wellName=="XJ88-8-B1","explicitly confirmed well restores typed samples on reparse");
+  {
+   QTemporaryDir shortXlsDir;
+   require(shortXlsDir.isValid(),"short xls temp dir");
+   const QString shortXlsPath=shortXlsDir.filePath("short_4k_sector.xls");
+   QByteArray header(512,'\0');
+   const QByteArray magic=QByteArray::fromHex("d0cf11e0a1b11ae1");
+   std::memcpy(header.data(),magic.constData(),size_t(magic.size()));
+   header[28]=char(0xfe);header[29]=char(0xff); // little-endian BOM
+   header[30]=char(12);header[31]=char(0);      // shift=12 => 4096B sector > 512B file size
+   header[32]=char(6);header[33]=char(0);       // miniShift=6
+   QFile f(shortXlsPath);
+   require(f.open(QIODevice::WriteOnly|QIODevice::Truncate)&&f.write(header)==header.size(),"write short xls");
+   f.close();
+   const auto parsedShort=parseAuxiliaryFile(utf8(shortXlsPath),{},{});
+   require(parsedShort.status=="failed","short 4096B-sector XLS must fail cleanly without underflow");
+  }
   if(argc<2) {std::cout<<"aux fixture checks passed (real directory not supplied)\n";return 0;}
   const auto root=app.arguments()[1];
   require(QFileInfo(root).isDir(),"real data directory missing");
