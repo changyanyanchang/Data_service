@@ -108,6 +108,9 @@ bool installTriggers(ProjectStore& store,std::string& error) {
                     condition+=" AND EXISTS(SELECT 1 FROM pds_model_meta_before WHERE key=NEW.key AND (had_value=0 OR old_value IS NOT NEW.value))";
                 }else if(event=="UPDATE")condition+=" AND (OLD.key IS NOT NEW.key OR OLD.value IS NOT NEW.value)";
             }
+            if(table=="horizon_points"&&event=="INSERT"){
+                condition=QStringLiteral(" WHEN (SELECT operation_id FROM pds_model_context WHERE singleton=1) IS NULL OR NOT EXISTS(SELECT 1 FROM pds_model_dirty WHERE kind='horizons' AND object_id=NEW.horizon_id)");
+            }
             if(table=="ds_meta"&&event=="INSERT") {
                 QSqlQuery existing;
                 if(!raw(store,"SELECT sql FROM sqlite_master WHERE type='trigger' AND name=?",{trigger},error,&existing))return false;
@@ -251,6 +254,15 @@ bool ensureModelChangeJournal(ProjectStore& store,std::string& error) {
     if(!ownIdentity(store,store.journalStoreId,store.journalGeneration,error))return false;
     store.journalFileIdentity=modelDatabaseFileIdentity(QDir(store.root).filePath("data.sqlite"),error);if(store.journalFileIdentity.isEmpty())return false;
     store.journalReady=true;return true;
+}
+bool reinstallModelChangeTriggers(ProjectStore& store,std::string& error) {
+    if(!store.journalReady||store.readOnly)return true;
+    Bypass bypass(store);
+    if(!installTriggers(store,error))return false;
+    QSqlQuery cookie;
+    if(!raw(store,"PRAGMA schema_version",{},error,&cookie)||!cookie.next())return false;
+    store.journalSchemaCookie=cookie.value(0).toLongLong();
+    return true;
 }
 bool executeJournalled(const ProjectStore& store,const QString& sql,const QVariantList& args,std::string& error,QSqlQuery* result) {
     if(store.journalBypass||!store.journalReady||store.readOnly)return raw(store,sql,args,error,result);

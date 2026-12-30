@@ -32,9 +32,13 @@ public:
     mutable long long journalSchemaCookie=-1;
     mutable QString journalStoreId, journalGeneration, journalFileIdentity;
     mutable bool journalWriteActivated=false;
+    mutable bool bulkHorizonDeferEligible=false;
+    mutable bool bulkHorizonDeferred=false;
     ~ProjectStore(){close();}
     bool open(const QString& directory,bool create,const QString& projectName,std::string& error,bool readOnly=false);
     void close();
+    bool deferHorizonBulkIndexes(std::string& error);
+    bool restoreHorizonBulkIndexes(std::string& error);
     bool exec(const QString& sql,const QVariantList& args,std::string& error,QSqlQuery* result=nullptr) const;
     bool begin(std::string& error);
     bool commit(std::string& error);

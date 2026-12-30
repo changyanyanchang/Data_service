@@ -11,6 +11,9 @@
 #include <QHash>
 #include <QSet>
 #include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <cstring>
 #include <map>
 #include <set>
 #ifdef _WIN32
@@ -161,8 +164,62 @@ ParsedFile parseCoordinates(ParsedFile out,QTextStream& input,const ParseOptions
     if(out.wells.empty())return fail(std::move(out),"没有可识别的井坐标记录");
     finish(out,QStringLiteral("读取 %1 条井坐标记录").arg(out.wells.size()));return out;
 }
-ParsedFile parseHorizon(ParsedFile out,QTextStream& input,const ParseOptions& options,const CancelCheck& cancelled) {
-    out.kind="horizon";SeismicHorizon horizon;
+namespace {
+inline bool isAsciiSpace(char c){return c==' '||c=='\t'||c=='\r'||c=='\v'||c=='\f';}
+inline void skipSpaces(const char*& p,const char* end){while(p<end&&isAsciiSpace(*p))++p;}
+inline bool matchAsciiKeywordCI(const char*& p,const char* end,const char* kw,size_t len){
+    if(size_t(end-p)<len)return false;
+    for(size_t i=0;i<len;++i){
+        char c=p[i];
+        if(c>='a'&&c<='z')c=char(c-('a'-'A'));
+        if(c!=kw[i])return false;
+    }
+    p+=len;
+    return true;
+}
+inline bool parseFastInt(const char*& p,const char* end,int& out){
+    skipSpaces(p,end);
+    if(p>=end)return false;
+    if(*p=='+')++p;
+    auto res=std::from_chars(p,end,out);
+    if(res.ec!=std::errc{}||res.ptr==p)return false;
+    p=res.ptr;
+    return true;
+}
+inline bool parseFastDouble(const char*& p,const char* end,double& out){
+    skipSpaces(p,end);
+    if(p>=end)return false;
+    if(*p=='+')++p;
+    auto res=std::from_chars(p,end,out);
+    if(res.ec!=std::errc{}||res.ptr==p||!std::isfinite(out))return false;
+    p=res.ptr;
+    return true;
+}
+inline bool tryParseHorizonLineFast(const char* begin,const char* end,SeismicHorizonPoint& point){
+    const char* p=begin;
+    skipSpaces(p,end);
+    if(!matchAsciiKeywordCI(p,end,"INLINE",6))return false;
+    skipSpaces(p,end);
+    if(p>=end||*p!=':')return false;
+    ++p;
+    if(!parseFastInt(p,end,point.inlineNumber))return false;
+    if(p>=end||!isAsciiSpace(*p))return false;
+    skipSpaces(p,end);
+    if(!matchAsciiKeywordCI(p,end,"XLINE",5))return false;
+    skipSpaces(p,end);
+    if(p>=end||*p!=':')return false;
+    ++p;
+    if(!parseFastInt(p,end,point.crosslineNumber))return false;
+    if(p>=end||!isAsciiSpace(*p))return false;
+    if(!parseFastDouble(p,end,point.x))return false;
+    if(p>=end||!isAsciiSpace(*p))return false;
+    if(!parseFastDouble(p,end,point.y))return false;
+    if(p>=end||!isAsciiSpace(*p))return false;
+    if(!parseFastDouble(p,end,point.zTime))return false;
+    skipSpaces(p,end);
+    return p==end;
+}
+inline void initHorizonMeta(SeismicHorizon& horizon,const ParsedFile& out,const ParseOptions& options){
     const QFileInfo fi(q(out.path));
     const QString baseName=fi.completeBaseName();
     horizon.horizonName=s(baseName);
@@ -173,6 +230,78 @@ ParsedFile parseHorizon(ParsedFile out,QTextStream& input,const ParseOptions& op
     }else if(fi.absolutePath().contains(QStringLiteral("horizon_charisma"),Qt::CaseInsensitive)||baseName.endsWith(QStringLiteral("_charisma"),Qt::CaseInsensitive)){
         horizon.level=2;
     }
+}
+}
+ParsedFile parseHorizonFast(ParsedFile out,QFile& file,const ParseOptions& options,const CancelCheck& cancelled) {
+    out.kind="horizon";SeismicHorizon horizon;
+    initHorizonMeta(horizon,out,options);
+    const qint64 fsize=file.size();
+    if(fsize>0)horizon.points.reserve(std::min<size_t>(size_t(fsize/68)+1024,4000000ULL));
+    const QString num="([+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[Ee][+-]?[0-9]+)?)";
+    const QRegularExpression pattern("^\\s*INLINE\\s*:\\s*([+-]?[0-9]+)\\s+XLINE\\s*:\\s*([+-]?[0-9]+)\\s+"+num+"\\s+"+num+"\\s+"+num+"\\s*$",QRegularExpression::CaseInsensitiveOption);
+    auto handleFallback=[&](const char* lb,const char* le,int row,int& badRows){
+        const QString line=QString::fromUtf8(lb,qsizetype(le-lb));
+        const auto match=pattern.match(line);
+        if(!match.hasMatch()){++badRows;addIssue(out,"HORIZON_BAD_ROW","层位行不符合 INLINE/XLINE/X/Y/Z 时间格式",row,false,line);return;}
+        bool ilOk=false,xlOk=false;SeismicHorizonPoint point;
+        point.inlineNumber=match.captured(1).toInt(&ilOk);point.crosslineNumber=match.captured(2).toInt(&xlOk);
+        point.x=number(match.captured(3),false);point.y=number(match.captured(4),false);point.zTime=number(match.captured(5),false);
+        if(!ilOk||!xlOk||!std::isfinite(point.x)||!std::isfinite(point.y)||!std::isfinite(point.zTime)){++badRows;addIssue(out,"HORIZON_INVALID_VALUE","层位编号或数值无效，原始文件保留",row,false,line);return;}
+        horizon.points.push_back(point);
+    };
+    constexpr qint64 kBufBytes=1024*1024;
+    QByteArray readBuf;readBuf.resize(int(kBufBytes));
+    QByteArray carry;
+    int row=0,badRows=0;
+    bool firstLine=true;
+    auto processLine=[&](const char* lb,const char* le)->bool{
+        if(firstLine){
+            firstLine=false;
+            if((le-lb)>=3&&static_cast<unsigned char>(lb[0])==0xEF&&static_cast<unsigned char>(lb[1])==0xBB&&static_cast<unsigned char>(lb[2])==0xBF)lb+=3;
+        }
+        const char* p=lb;skipSpaces(p,le);
+        if(p==le)return true;
+        ++row;
+        if((row&4095)==0&&cancelled&&cancelled())return false;
+        SeismicHorizonPoint pt;
+        if(tryParseHorizonLineFast(p,le,pt)){horizon.points.push_back(pt);return true;}
+        handleFallback(lb,le,row,badRows);
+        return true;
+    };
+    while(!file.atEnd()){
+        const qint64 got=file.read(readBuf.data(),kBufBytes);
+        if(got<0)return fail(std::move(out),file.errorString());
+        if(got==0)break;
+        const char* data=readBuf.constData();
+        const char* end=data+got;
+        const char* cur=data;
+        if(!carry.isEmpty()){
+            const char* nl=static_cast<const char*>(std::memchr(cur,'\n',size_t(end-cur)));
+            if(!nl){carry.append(cur,qsizetype(end-cur));continue;}
+            carry.append(cur,qsizetype(nl-cur));
+            if(!processLine(carry.constData(),carry.constData()+carry.size()))return fail(std::move(out),"解析已取消");
+            carry.clear();
+            cur=nl+1;
+        }
+        while(cur<end){
+            const char* nl=static_cast<const char*>(std::memchr(cur,'\n',size_t(end-cur)));
+            if(!nl){carry.append(cur,qsizetype(end-cur));break;}
+            if(!processLine(cur,nl))return fail(std::move(out),"解析已取消");
+            cur=nl+1;
+        }
+    }
+    if(!carry.isEmpty()){
+        if(!processLine(carry.constData(),carry.constData()+carry.size()))return fail(std::move(out),"解析已取消");
+    }
+    if(horizon.points.empty())return fail(std::move(out),"没有有效的标记式层位点；需要对应格式解析器");
+    addIssue(out,"HORIZON_REFERENCE_UNKNOWN","Z 列按本资料约定保存为时间；时间单位、单/双程含义、零点及所属地震体待核对。",0,false);
+    if(options.coordinateSystem.empty()||options.coordinateUnit.empty())addIssue(out,"COORDINATE_REFERENCE_UNKNOWN","层位坐标系或坐标单位未确认",0,false);
+    const auto count=horizon.points.size();out.horizons.push_back(std::move(horizon));
+    finish(out,QStringLiteral("读取 %1 个层位点，%2 行需核对").arg(count).arg(badRows));return out;
+}
+ParsedFile parseHorizon(ParsedFile out,QTextStream& input,const ParseOptions& options,const CancelCheck& cancelled) {
+    out.kind="horizon";SeismicHorizon horizon;
+    initHorizonMeta(horizon,out,options);
     const QString num="([+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[Ee][+-]?[0-9]+)?)";
     const QRegularExpression pattern("^\\s*INLINE\\s*:\\s*([+-]?[0-9]+)\\s+XLINE\\s*:\\s*([+-]?[0-9]+)\\s+"+num+"\\s+"+num+"\\s+"+num+"\\s*$",QRegularExpression::CaseInsensitiveOption);
     int row=0,badRows=0;
@@ -423,8 +552,10 @@ ParsedFile parseTextFile(const std::string& path,const ParseOptions& options,con
     // extensionless exports. Preserve that decision here instead of treating
     // each INLINE/XLINE row as an unmapped CSV cell.
     const QRegularExpression horizonHeader("^\\s*INLINE\\s*:\\s*[+-]?[0-9]+\\s+XLINE\\s*:",QRegularExpression::CaseInsensitiveOption);
-    if(extension=="dat"||horizonHeader.match(QString::fromUtf8(file.peek(4096))).hasMatch())
-        return parseHorizon(std::move(out),input,options,cancelled);
+    if(extension=="dat"||horizonHeader.match(QString::fromUtf8(file.peek(4096))).hasMatch()){
+        file.seek(0);
+        return parseHorizonFast(std::move(out),file,options,cancelled);
+    }
     if(extension=="las")return parseLas(std::move(out),input,options,cancelled);
     if(extension=="txt"&&(QFileInfo(file).fileName().compare("wells2.txt",Qt::CaseInsensitive)==0||QFileInfo(file).absolutePath().contains(QStringLiteral("井坐标"))))return parseCoordinates(std::move(out),input,options,cancelled);
     const auto head=file.peek(4096);const QChar separator=head.contains('\t')&&!head.contains(',')?QChar('\t'):QChar(',');

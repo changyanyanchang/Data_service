@@ -7,6 +7,7 @@
 namespace paleo::data::detail {
 class ProjectStore;
 bool ensureModelChangeJournal(ProjectStore& store,std::string& error);
+bool reinstallModelChangeTriggers(ProjectStore& store,std::string& error);
 bool executeJournalled(const ProjectStore& store,const QString& sql,const QVariantList& args,
                       std::string& error,QSqlQuery* result);
 bool readJournalHead(const ProjectStore&,paleo::data::ModelChangeHead&,std::string&);

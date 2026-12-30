@@ -36,7 +36,45 @@ bool ProjectStore::exec(const QString& sql,const QVariantList& args,std::string&
 bool ProjectStore::begin(std::string& e){return exec("BEGIN IMMEDIATE",{},e);}
 bool ProjectStore::commit(std::string& e){return exec("COMMIT",{},e);}
 void ProjectStore::rollback(){std::string ignore;exec("ROLLBACK",{},ignore);}
-void ProjectStore::close(){if(db.isValid()){db.close();db=QSqlDatabase();}if(!connection.isEmpty())QSqlDatabase::removeDatabase(connection);connection.clear();root.clear();name.clear();readOnly=false;journalReady=false;journalBypass=false;journalTransaction=false;journalOuterSavepoint.clear();journalWriteLease={};journalSchemaCookie=-1;journalStoreId.clear();journalGeneration.clear();journalFileIdentity.clear();journalWriteActivated=false;}
+void ProjectStore::close(){if(db.isValid()){db.close();db=QSqlDatabase();}if(!connection.isEmpty())QSqlDatabase::removeDatabase(connection);connection.clear();root.clear();name.clear();readOnly=false;journalReady=false;journalBypass=false;journalTransaction=false;journalOuterSavepoint.clear();journalWriteLease={};journalSchemaCookie=-1;journalStoreId.clear();journalGeneration.clear();journalFileIdentity.clear();journalWriteActivated=false;bulkHorizonDeferEligible=false;bulkHorizonDeferred=false;}
+bool ProjectStore::deferHorizonBulkIndexes(std::string& error){
+    if(bulkHorizonDeferred||readOnly||!db.isOpen())return true;
+    const bool prevBypass=journalBypass;
+    journalBypass=true;
+    const QStringList stmts={
+        QStringLiteral("DROP INDEX IF EXISTS horizon_line"),
+        QStringLiteral("DROP INDEX IF EXISTS horizon_order"),
+        QStringLiteral("DROP INDEX IF EXISTS horizon_xy_region"),
+        QStringLiteral("DROP TRIGGER IF EXISTS pds_model_horizon_points_i")
+    };
+    bool ok=true;
+    for(const auto& sql:stmts){
+        QSqlQuery q(db);
+        if(!q.exec(sql)){error=s(q.lastError().text());ok=false;break;}
+    }
+    journalBypass=prevBypass;
+    if(ok)bulkHorizonDeferred=true;
+    return ok;
+}
+bool ProjectStore::restoreHorizonBulkIndexes(std::string& error){
+    if(!bulkHorizonDeferred||readOnly||!db.isOpen())return true;
+    const bool prevBypass=journalBypass;
+    journalBypass=true;
+    const QStringList stmts={
+        QStringLiteral("CREATE INDEX IF NOT EXISTS horizon_line ON horizon_points(horizon_id,inline_no,crossline_no)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS horizon_order ON horizon_points(horizon_id,seq)"),
+        QStringLiteral("CREATE INDEX IF NOT EXISTS horizon_xy_region ON horizon_points(horizon_id,x,y)")
+    };
+    bool ok=true;
+    for(const auto& sql:stmts){
+        QSqlQuery q(db);
+        if(!q.exec(sql)){error=s(q.lastError().text());ok=false;break;}
+    }
+    journalBypass=prevBypass;
+    if(ok&&!reinstallModelChangeTriggers(*this,error))ok=false;
+    if(ok)bulkHorizonDeferred=false;
+    return ok;
+}
 QString ProjectStore::absolutePath(const QString& p)const{return QFileInfo(p).isAbsolute()?p:QDir(root).absoluteFilePath(p);}
 // Additive and once per database: preserve IDs, manual edits and the original schema version.
 static bool ensureImportPerformanceSchema(ProjectStore& st,std::string& error){
@@ -146,7 +184,7 @@ bool ProjectStore::open(const QString& directory,bool create,const QString& proj
     if(readOnly)db.setConnectOptions("QSQLITE_OPEN_READONLY");
     if(!db.open()){error=s(db.lastError().text());close();return false;}
     if(!create&&!readOnly){QSqlQuery version;if(!exec("SELECT value FROM ds_meta WHERE key='model_change_schema'",{},error,&version)){close();return false;}if(version.next()&&version.value(0).toString()!="1"){error="UnsupportedModelChangeVersion: writes refused";close();return false;}}
-    if(!exec("PRAGMA foreign_keys=ON",{},error)||!exec("PRAGMA busy_timeout=5000",{},error)||(!readOnly&&(!exec("PRAGMA journal_mode=WAL",{},error)||!exec("PRAGMA synchronous=FULL",{},error)))){close();return false;}
+    if(!exec("PRAGMA foreign_keys=ON",{},error)||!exec("PRAGMA busy_timeout=5000",{},error)||(!readOnly&&(!exec("PRAGMA journal_mode=WAL",{},error)||!exec("PRAGMA synchronous=FULL",{},error)||!exec("PRAGMA cache_size=-131072",{},error)))){close();return false;}
     if(!create){QSqlQuery r;if(!exec("SELECT value FROM ds_meta WHERE key='schema_version'",{},error,&r)||!r.next()||r.value(0).toInt()!=1){error="工区格式不受支持";close();return false;}if(!exec("SELECT value FROM ds_meta WHERE key='project_name'",{},error,&r)){close();return false;}if(r.next())name=r.value(0).toString();
         if(readOnly)return true;
         r.finish();
