@@ -263,12 +263,24 @@ static bool importPreparedDirectory(ProjectStore& store,const QStringList& files
     struct Pending {int index;long long weight;std::future<PreparedImport> result;std::shared_ptr<std::atomic<int>> stage;};
     std::deque<Pending> pending;
     const auto budget=std::clamp(options.maxPendingBytes,8LL*1024*1024,1024LL*1024*1024);
+    auto isAsciiHorizonFile=[](const QString& path,const QString& ext,qint64 size){
+        if(ext=="dat")return true;
+        if(size<256||!ext.isEmpty())return false;
+        QFile f(path);if(!f.open(QIODevice::ReadOnly))return false;
+        const auto head=f.read(512).toUpper();
+        return head.contains("INLINE")&&head.contains("XLINE");
+    };
     auto estimate=[&](const QString& path){
         const QFileInfo info(path);const auto size=info.size();
         const auto ext=info.suffix().toLower();
         // These formats only yield bounded headers/attachment registrations, not full decoded media.
         // Hashing them uses a 1MiB buffer; a large archive/photo need not block all other workers.
         if(QStringList{"cdr","zip","rar","7z","mp4","mov","jpg","jpeg","png","bmp","gif","tif","tiff","sgy","segy","pdf"}.contains(ext))return 2LL*1024*1024;
+        if(isAsciiHorizonFile(path,ext,size)){
+            // SeismicHorizonPoint is ~32 bytes vs ~70-82 bytes per ASCII row (~0.45x input size).
+            // Allow multiple horizon files to parse concurrently within the pending budget.
+            return std::min(budget/3,std::max<long long>(4LL*1024*1024,size/2));
+        }
         if(size>=32LL*1024*1024&&ext!="xml"&&ext!="las")return budget; // Compressed/unknown expansion stays isolated.
         const bool table=QStringList{"xml","xls","xlsx","las","csv","dat","txt",""}.contains(ext);
         // Count both running jobs AND completed results waiting for their turn.
@@ -343,6 +355,40 @@ bool DataService::importDirectory(const std::string& directory,const ImportOptio
     }
     if(report.cancelled){e="目录扫描已取消，尚未导入文件";return false;}files.sort();
     report.workerCount=std::clamp(options.parserThreads,1,4);
+    struct BulkDirectoryImportGuard {
+        ProjectStore& store;
+        bool staging;
+        const ProgressCallback& progress;
+        std::string* errorOut;
+        BulkDirectoryImportGuard(ProjectStore& st,bool stg,const ProgressCallback& p,std::string* err)
+            : store(st), staging(stg), progress(p), errorOut(err) {
+            store.bulkHorizonDeferEligible=true;
+            if(staging){
+                const bool prev=store.journalBypass;
+                store.journalBypass=true;
+                for(const auto& sql:{"PRAGMA foreign_keys=OFF","PRAGMA journal_mode=DELETE","PRAGMA synchronous=OFF","PRAGMA cache_size=-131072","PRAGMA temp_store=FILE","PRAGMA threads=4"}){
+                    QSqlQuery q(store.db);q.exec(QString::fromLatin1(sql));
+                }
+                store.journalBypass=prev;
+            }
+        }
+        ~BulkDirectoryImportGuard(){
+            std::string finishErr;
+            if(store.bulkHorizonDeferred){
+                if(progress)progress({0,0,{},"重建地震层位测线与空间索引"});
+                if(!store.restoreHorizonBulkIndexes(finishErr)&&errorOut&&errorOut->empty())*errorOut=finishErr;
+            }
+            store.bulkHorizonDeferEligible=false;
+            if(staging){
+                const bool prev=store.journalBypass;
+                store.journalBypass=true;
+                for(const auto& sql:{"PRAGMA foreign_keys=ON","PRAGMA journal_mode=WAL","PRAGMA synchronous=FULL","PRAGMA wal_checkpoint(TRUNCATE)"}){
+                    QSqlQuery q(store.db);q.exec(QString::fromLatin1(sql));
+                }
+                store.journalBypass=prev;
+            }
+        }
+    } bulkGuard(impl_->store,options.bulkStagingMode,progress,&e);
     if(report.workerCount>1)return importPreparedDirectory(impl_->store,files,options,report,e,progress,cancelled);
     int completed=0;for(auto& file:files){if(cancelled&&cancelled()){report.cancelled=true;break;}std::string local;int skipped=report.skipped,beforeFailed=report.failed;
         auto phase=[&](const std::string& status){if(progress)progress({completed,int(files.size()),s(file),status});};

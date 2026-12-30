@@ -169,6 +169,8 @@ struct ImportOptions {
     // 入库始终按文件顺序执行。
     long long maxPendingBytes=256LL*1024*1024;
     std::vector<std::string> excludedDirectories; // Explicit output/staging trees pruned before directory traversal.
+    // 仅用于私密暂存库批量建库：导入期间使用 MEMORY 日志与延迟索引/触发器，退出时无条件恢复 WAL + synchronous=FULL。
+    bool bulkStagingMode=false;
 };
 struct ImportProgress { int completed=0, total=0; std::string file, status; };
 struct ImportReport {

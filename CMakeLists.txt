@@ -18,7 +18,7 @@ paleo_find_base_qt(Core Gui Sql)
 add_executable(paleo_data_snapshot_worker tools/snapshot_worker.cpp)
 target_link_libraries(paleo_data_snapshot_worker PRIVATE Qt6::Core Qt6::Sql)
 set_target_properties(paleo_data_snapshot_worker PROPERTIES
-  AUTOMOC OFF RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+  AUTOMOC OFF RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 if(MSVC)
   target_compile_options(paleo_data_snapshot_worker PRIVATE /utf-8 /W4)
 endif()
