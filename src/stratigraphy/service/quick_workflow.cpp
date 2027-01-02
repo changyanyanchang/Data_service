@@ -23,10 +23,10 @@ void issue(std::vector<QuickIssue>& out,long long well,const std::string& field,
 std::vector<long long> ids(const std::vector<DataEntry>& values){std::vector<long long> out;for(const auto& v:values)out.push_back(v.id);return out;}
 std::vector<DataEntry> resources(DataService& s,const std::string& kind,long long well,std::vector<QuickIssue>& issues,bool required){std::vector<DataEntry> rows;std::string error;if(!s.listData(kind,well,rows,error))issue(issues,well,"source",kind+": "+error,required);return rows;}
 template<class Match>
-long long choose(const std::vector<DataEntry>& all,long long preferred,Match match,bool required,long long well,const std::string& field,const std::string& label,std::vector<QuickIssue>& issues,bool validatePreferred=true){
+long long choose(const std::vector<DataEntry>& all,long long preferred,Match match,bool required,long long well,const std::string& field,const std::string& label,std::vector<QuickIssue>& issues){
+    // 显式指定的资料只校验属于该井该类别；名称谓词仅用于自动挑选。
     if(preferred){const auto row=std::find_if(all.begin(),all.end(),[&](const auto& r){return r.id==preferred;});
         if(row==all.end()){issue(issues,well,field,label+"：原先指定的资料不存在或不属于此井，请重新选择",required,ids(all));return 0;}
-        if(validatePreferred&&!match(*row)){issue(issues,well,field,label+"：原先指定的资料不属于该类别，请重新选择",required,ids(all));return 0;}
         return preferred;}
     std::vector<DataEntry> candidates;for(const auto& row:all)if(match(row))candidates.push_back(row);
     if(candidates.size()==1)return candidates.front().id;
@@ -164,7 +164,7 @@ QuickInputPlan planQuickInputs(DataService& service,const std::vector<long long>
     std::set<long long> assigned;
     for(const std::string role:{"T70","T72","T73","T80"}){
         long long chosen=0;for(const auto& h:preferred.horizons)if(h.role==role){if(chosen&&chosen!=h.resourceId)issue(plan.issues,0,"horizon:"+role,role+" 有冲突的显式绑定",true);chosen=h.resourceId;}
-        chosen=choose(horizons,chosen,[&](const auto& e){return namedHorizon(e.name,role);},true,0,"horizon:"+role,role+" 地震层位",plan.issues,false);
+        chosen=choose(horizons,chosen,[&](const auto& e){return namedHorizon(e.name,role);},true,0,"horizon:"+role,role+" 地震层位",plan.issues);
         if(chosen){if(!assigned.insert(chosen).second)issue(plan.issues,0,"horizon:"+role,"同一层位资源不能同时绑定为两个界面",true);plan.request.horizons.push_back({chosen,role});}
     }
     return plan;

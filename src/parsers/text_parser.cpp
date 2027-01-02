@@ -553,7 +553,13 @@ ParsedFile parseTextFile(const std::string& path,const ParseOptions& options,con
     // each INLINE/XLINE row as an unmapped CSV cell.
     const QRegularExpression horizonHeader("^\\s*INLINE\\s*:\\s*[+-]?[0-9]+\\s+XLINE\\s*:",QRegularExpression::CaseInsensitiveOption);
     if(extension=="dat"||horizonHeader.match(QString::fromUtf8(file.peek(4096))).hasMatch()){
+        const QByteArray head=file.peek(4);
+        const auto byteAt=[&](int i){return i<head.size()?static_cast<unsigned char>(head[i]):0;};
+        // UTF-16/UTF-32 带 BOM 的文件需走 QTextStream 自动解码，原始字节快路径会把每行判成坏行。
+        const bool unicodeBom=(head.size()>=2&&((byteAt(0)==0xFF&&byteAt(1)==0xFE)||(byteAt(0)==0xFE&&byteAt(1)==0xFF)))||
+            (head.size()>=4&&byteAt(0)==0&&byteAt(1)==0&&byteAt(2)==0xFE&&byteAt(3)==0xFF);
         file.seek(0);
+        if(unicodeBom)return parseHorizon(std::move(out),input,options,cancelled);
         return parseHorizonFast(std::move(out),file,options,cancelled);
     }
     if(extension=="las")return parseLas(std::move(out),input,options,cancelled);

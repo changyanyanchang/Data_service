@@ -360,6 +360,7 @@ bool DataService::importDirectory(const std::string& directory,const ImportOptio
         bool staging;
         const ProgressCallback& progress;
         std::string* errorOut;
+        bool finished=false;
         BulkDirectoryImportGuard(ProjectStore& st,bool stg,const ProgressCallback& p,std::string* err)
             : store(st), staging(stg), progress(p), errorOut(err) {
             store.bulkHorizonDeferEligible=true;
@@ -372,11 +373,13 @@ bool DataService::importDirectory(const std::string& directory,const ImportOptio
                 store.journalBypass=prev;
             }
         }
-        ~BulkDirectoryImportGuard(){
-            std::string finishErr;
+        bool finish(std::string& error){
+            if(finished)return true;
+            finished=true;
+            bool ok=true;
             if(store.bulkHorizonDeferred){
                 if(progress)progress({0,0,{},"重建地震层位测线与空间索引"});
-                if(!store.restoreHorizonBulkIndexes(finishErr)&&errorOut&&errorOut->empty())*errorOut=finishErr;
+                if(!store.restoreHorizonBulkIndexes(error))ok=false;
             }
             store.bulkHorizonDeferEligible=false;
             if(staging){
@@ -387,14 +390,31 @@ bool DataService::importDirectory(const std::string& directory,const ImportOptio
                 }
                 store.journalBypass=prev;
             }
+            return ok;
+        }
+        ~BulkDirectoryImportGuard(){
+            if(finished)return;
+            std::string finishErr;
+            if(!finish(finishErr)&&errorOut&&errorOut->empty())*errorOut=finishErr;
         }
     } bulkGuard(impl_->store,options.bulkStagingMode,progress,&e);
-    if(report.workerCount>1)return importPreparedDirectory(impl_->store,files,options,report,e,progress,cancelled);
-    int completed=0;for(auto& file:files){if(cancelled&&cancelled()){report.cancelled=true;break;}std::string local;int skipped=report.skipped,beforeFailed=report.failed;
-        auto phase=[&](const std::string& status){if(progress)progress({completed,int(files.size()),s(file),status});};
-        bool ok=doImport(impl_->store,file,file,options,report,local,cancelled,0,phase);if(!ok&&cancelled&&cancelled())report.cancelled=true;if(!ok&&!report.cancelled){if(report.failed==beforeFailed)++report.failed;report.errors.push_back(s(file)+": "+local);}
-        ++completed;if(progress)progress({completed,int(files.size()),s(file),report.cancelled?"已取消":(!ok?"失败":(report.skipped>skipped?"已跳过":"已处理"))});if(report.cancelled)break;
-    }if(report.cancelled){e="导入已取消，当前文件未发布，已完成文件保留";return false;}if(report.failed){e="导入完成，部分文件失败；请查看来源和问题列表";return false;}return true;
+    bool ok=true;
+    if(report.workerCount>1){
+        ok=importPreparedDirectory(impl_->store,files,options,report,e,progress,cancelled);
+    } else {
+        int completed=0;for(auto& file:files){if(cancelled&&cancelled()){report.cancelled=true;break;}std::string local;int skipped=report.skipped,beforeFailed=report.failed;
+            auto phase=[&](const std::string& status){if(progress)progress({completed,int(files.size()),s(file),status});};
+            bool fileOk=doImport(impl_->store,file,file,options,report,local,cancelled,0,phase);if(!fileOk&&cancelled&&cancelled())report.cancelled=true;if(!fileOk&&!report.cancelled){if(report.failed==beforeFailed)++report.failed;report.errors.push_back(s(file)+": "+local);}
+            ++completed;if(progress)progress({completed,int(files.size()),s(file),report.cancelled?"已取消":(!fileOk?"失败":(report.skipped>skipped?"已跳过":"已处理"))});if(report.cancelled)break;
+        }if(report.cancelled){e="导入已取消，当前文件未发布，已完成文件保留";ok=false;}else if(report.failed){e="导入完成，部分文件失败；请查看来源和问题列表";ok=false;}
+    }
+    std::string finishErr;
+    if(!bulkGuard.finish(finishErr)){
+        if(e.empty())e=finishErr;else e+="；层位索引重建失败："+finishErr;
+        report.errors.push_back("层位索引重建失败: "+finishErr);
+        ok=false;
+    }
+    return ok;
 }
 bool DataService::reimportSource(long long id,const ParseOptions& mapping,ImportReport& report,std::string& e,const CancelCheck& cancelled){
     if(impl_->store.readOnly){report={};e="工区以只读方式打开，不能导入或重导入";return false;}

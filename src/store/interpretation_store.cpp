@@ -36,7 +36,11 @@ bool ensureSchema(ProjectStore& st,std::string& error){
       "CREATE TABLE IF NOT EXISTS interpretation_payloads(hash TEXT PRIMARY KEY,kind TEXT NOT NULL,payload BLOB NOT NULL,created TEXT NOT NULL)"
     };
     for(const auto& statement:sql)if(!st.exec(statement,{},error))return false;
-    if(!st.exec("CREATE INDEX IF NOT EXISTS horizon_xy_region ON horizon_points(horizon_id,x,y)",{},error))return false;
+    // 批量导入收尾失败时 horizon_line/horizon_order 可能缺失；打开时幂等补建，
+    // 否则使用 INDEXED BY horizon_line 的层位网格查询会直接报 SQL 错误。
+    if(!st.exec("CREATE INDEX IF NOT EXISTS horizon_xy_region ON horizon_points(horizon_id,x,y)",{},error)||
+       !st.exec("CREATE INDEX IF NOT EXISTS horizon_line ON horizon_points(horizon_id,inline_no,crossline_no)",{},error)||
+       !st.exec("CREATE INDEX IF NOT EXISTS horizon_order ON horizon_points(horizon_id,seq)",{},error))return false;
     if(!st.exec("INSERT OR IGNORE INTO ds_meta(key,value) VALUES('project_uuid',?)",{newId()},error)||
        !st.exec("INSERT OR REPLACE INTO ds_meta(key,value) VALUES('interpretation_schema','2')",{},error))return false;
     return tx.commit(error);
